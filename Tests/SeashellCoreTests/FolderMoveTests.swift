@@ -121,15 +121,40 @@ final class FolderMoveTests {
         try makeCurrent()
         let destination = SeashellFolders.root(in: other)
         #expect(FolderMove.onSameVolume(current, other))
-        #expect(try FolderMove.move(from: current, to: destination, trash: trash) == nil)
+        var wasInPlace = false
+        #expect(try FolderMove.move(from: current, to: destination, trash: trash) { wasInPlace = exists(destination) } == nil)
+        #expect(wasInPlace)
         try expectMoved(to: destination)
     }
 
     @Test func acrossDisksItsCopiedThenTheOriginalGoes() throws {
         try makeCurrent()
         let destination = SeashellFolders.root(in: other)
-        #expect(try FolderMove.move(from: current, to: destination, copying: true, trash: trash) == nil)
+        // In place before the original goes.
+        var wasInPlace = false
+        let error = try FolderMove.move(from: current, to: destination, copying: true, trash: trash) {
+            wasInPlace = exists(destination) && exists(current)
+        }
+        #expect(error == nil)
+        #expect(wasInPlace)
         try expectMoved(to: destination)
+    }
+
+    @Test func aCopyLeftByAMoveCutShortIsClearedAway() throws {
+        try makeCurrent()
+        let unfinished = other.appending(path: ".\(SeashellFolders.folderName)-moving-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: unfinished.appending(path: "Stash"), withIntermediateDirectories: true)
+        try Data("rep".utf8).write(to: unfinished.appending(path: "Stash/report.txt"))
+        try FolderMove.move(from: current, to: SeashellFolders.root(in: other), copying: true, trash: trash)
+        try expectMoved(to: SeashellFolders.root(in: other))
+    }
+
+    @Test func extraInformationFilesDontStopACopy() throws {
+        try makeCurrent()
+        // As a FAT or exFAT disk keeps a file's extra information.
+        try Data("info".utf8).write(to: current.appending(path: "Stash/Main/._report.txt"))
+        try FolderMove.move(from: current, to: SeashellFolders.root(in: other), copying: true, trash: trash)
+        #expect(!exists(current))
     }
 
     @Test func aSeashellFolderWithNoFilesThereGoesToTheTrash() throws {

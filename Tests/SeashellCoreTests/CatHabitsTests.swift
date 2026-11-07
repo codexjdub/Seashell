@@ -32,17 +32,38 @@ struct PetStreakTests {
 
 struct ArrivalBurstTests {
     @Test func aFewIsNotBig() {
-        #expect(!ArrivalBurst.isBig(from: 0, to: ArrivalBurst.bigBatch - 1))
-        #expect(!ArrivalBurst.isBig(from: 10, to: 10 + ArrivalBurst.bigBatch - 1))
+        var burst = ArrivalBurst()
+        let big = burst.arrived(ArrivalBurst.bigBatch - 1, at: 0)
+        #expect(!big)
     }
 
     @Test func enoughAtOnceIsBig() {
-        #expect(ArrivalBurst.isBig(from: 0, to: ArrivalBurst.bigBatch))
-        #expect(ArrivalBurst.isBig(from: 3, to: 3 + ArrivalBurst.bigBatch + 2))
+        var burst = ArrivalBurst()
+        let big = burst.arrived(ArrivalBurst.bigBatch + 2, at: 0)
+        #expect(big)
     }
 
-    @Test func fewerIsNotBig() {
-        #expect(!ArrivalBurst.isBig(from: 20, to: 0))
+    @Test func aBatchInPartsIsBigOnce() {
+        // Its first file straight away, the rest a moment later, then more of it.
+        var burst = ArrivalBurst()
+        let first = burst.arrived(1, at: 0)
+        let rest = burst.arrived(ArrivalBurst.bigBatch - 1, at: 0.4)
+        let more = burst.arrived(3, at: 1)
+        #expect(!first && rest && !more)
+    }
+
+    @Test func aFewNowAndThenIsNotBig() {
+        var burst = ArrivalBurst()
+        let early = burst.arrived(ArrivalBurst.bigBatch - 1, at: 0)
+        let later = burst.arrived(ArrivalBurst.bigBatch - 1, at: ArrivalBurst.window + 0.5)
+        #expect(!early && !later)
+    }
+
+    @Test func anotherBatchLaterIsBigToo() {
+        var burst = ArrivalBurst()
+        let first = burst.arrived(ArrivalBurst.bigBatch, at: 0)
+        let second = burst.arrived(ArrivalBurst.bigBatch, at: ArrivalBurst.window + 0.5)
+        #expect(first && second)
     }
 }
 

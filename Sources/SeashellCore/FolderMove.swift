@@ -59,14 +59,20 @@ public enum FolderMove {
     /// goes to the Trash first. On the same disk it's renamed. Across disks it's
     /// copied beside the destination, checked to come out the same size and
     /// renamed into place, so a copy that fails leaves both places as they
-    /// were; then the original is removed, like a Finder move. Returns the
-    /// error if everything moved but the original couldn't all be removed.
+    /// were; then the original is removed, like a Finder move. `onceInPlace`
+    /// runs as soon as the folder is at `destination`, before the original is
+    /// removed. Returns the error if everything moved but the original
+    /// couldn't all be removed.
     @discardableResult
-    public static func move(from source: URL, to destination: URL, trash: FileMover.Trash = FileMover.systemTrash) throws -> (any Error)? {
-        try move(from: source, to: destination, copying: !onSameVolume(source, destination.deletingLastPathComponent()), trash: trash)
+    public static func move(from source: URL, to destination: URL, trash: FileMover.Trash = FileMover.systemTrash,
+                            onceInPlace: () -> Void = {}) throws -> (any Error)? {
+        try move(from: source, to: destination, copying: !onSameVolume(source, destination.deletingLastPathComponent()),
+                 trash: trash, onceInPlace: onceInPlace)
     }
 
-    static func move(from source: URL, to destination: URL, copying: Bool, trash: FileMover.Trash) throws -> (any Error)? {
+    @discardableResult
+    static func move(from source: URL, to destination: URL, copying: Bool, trash: FileMover.Trash,
+                     onceInPlace: () -> Void = {}) throws -> (any Error)? {
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: destination.path(percentEncoded: false)) {
             guard holdsNothing(destination) else { throw Problem.destinationInUse }
@@ -74,10 +80,12 @@ public enum FolderMove {
         }
         guard copying else {
             try Coordinated.move(source, to: destination)
+            onceInPlace()
             return nil
         }
-        let temporary = destination.deletingLastPathComponent()
-            .appending(path: ".\(SeashellFolders.folderName)-moving-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let beside = destination.deletingLastPathComponent()
+        removeUnfinishedCopies(in: beside)
+        let temporary = beside.appending(path: unfinishedCopyPrefix + UUID().uuidString, directoryHint: .isDirectory)
         do {
             try Coordinated.read(source) { try fileManager.copyItem(at: $0, to: temporary) }
             guard try FileSize.measure(source) == FileSize.measure(temporary) else { throw Problem.copyMismatch }
@@ -86,11 +94,24 @@ public enum FolderMove {
             try? fileManager.removeItem(at: temporary)
             throw error
         }
+        onceInPlace()
         do {
             try Coordinated.write(source, options: .forDeleting) { try fileManager.removeItem(at: $0) }
             return nil
         } catch {
             return error
+        }
+    }
+
+    private static let unfinishedCopyPrefix = ".\(SeashellFolders.folderName)-moving-"
+
+    /// Copies left by a move that was cut short (Seashell quit or the Mac lost
+    /// power partway). Each is only ever a copy: the original goes only once
+    /// its copy has been renamed into place.
+    private static func removeUnfinishedCopies(in folder: URL) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
+        for name in names where name.hasPrefix(unfinishedCopyPrefix) {
+            try? FileManager.default.removeItem(at: folder.appending(path: name, directoryHint: .isDirectory))
         }
     }
 
@@ -132,9 +153,8 @@ public enum FolderMove {
             guard let representation, let resolved = realpath(representation, nil) else { return nil }
             defer { free(resolved) }
             return String(cString: resolved)
-        } ?? existing.path(percentEncoded: false)
+        } ?? existing.plainPath
         for component in missing { path = (path as NSString).appendingPathComponent(component) }
-        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
         return path
     }
 }

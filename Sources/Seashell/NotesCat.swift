@@ -14,7 +14,7 @@ import SeashellCore
 ///   a purr.
 /// - Pinning a note: it sits up proud and gives a slow blink. Moving one to
 ///   the Trash: it swats, then looks away as if nothing happened.
-/// - Read Aloud: ears up, its head tilting while it listens.
+/// - Read Aloud: ears up, its head tilting while it listens, and no dozing off.
 /// - Clicking it pets it; a few pets in a row (`PetStreak`) and it kneads.
 /// - Shelves: it nods at something dropped onto a shelf in the panel, waves a
 ///   paw at something dragged out of one, watches a file dragged over the
@@ -57,12 +57,13 @@ final class NotesCat: NSView {
     }
 
     private static var arrivals = 0
+    private static var burst = ArrivalBurst()
     /// How many things have arrived on the shelves since the panel was last
     /// open: more wakes a dozing cat; a big batch at once puffs it up.
     static func arrivalsChanged(to count: Int) {
         defer { arrivals = count }
         guard count > arrivals else { return }
-        let big = ArrivalBurst.isBig(from: arrivals, to: count)
+        let big = burst.arrived(count - arrivals, at: ProcessInfo.processInfo.systemUptime)
         all.allObjects.forEach { big ? $0.puffUp() : $0.wake() }
     }
 
@@ -125,23 +126,46 @@ final class NotesCat: NSView {
     /// The panel is open (and the cat turned on).
     private var isShown = false
     private var isRunning: Bool { isShown && !isHiddenOrHasHiddenAncestor && window != nil }
-    private var isAsleep = false
-    private var isHappy = false
-    private var isProud = false
-    private var isSlowBlinking = false
-    private var isInnocent = false
-    private var isSayingMrrp = false
-    private var isYawning = false
-    private var isStretching = false
-    private var isGrooming = false
-    private var isLicking = false
-    private var isDrowsy = false
-    private var isChinDown = false
-    private var isPuffed = false
-    private var isHunting = false
-    private var isBoxed = false
-    /// Looking straight at you, after knocking the pencil off.
-    private var isStaring = false
+
+    /// What it's in the middle of, for its face and pose. Several can go on
+    /// at once (proud with happy eyes, say); each is set and cleared by the
+    /// move that does it, and closing the panel clears them all.
+    private struct Doing: OptionSet {
+        let rawValue: Int
+        static let asleep = Doing(rawValue: 1 << 0)
+        static let happy = Doing(rawValue: 1 << 1)
+        static let proud = Doing(rawValue: 1 << 2)
+        static let slowBlinking = Doing(rawValue: 1 << 3)
+        static let innocent = Doing(rawValue: 1 << 4)
+        static let sayingMrrp = Doing(rawValue: 1 << 5)
+        static let yawning = Doing(rawValue: 1 << 6)
+        static let stretching = Doing(rawValue: 1 << 7)
+        static let grooming = Doing(rawValue: 1 << 8)
+        static let licking = Doing(rawValue: 1 << 9)
+        static let drowsy = Doing(rawValue: 1 << 10)
+        static let chinDown = Doing(rawValue: 1 << 11)
+        static let puffed = Doing(rawValue: 1 << 12)
+        static let hunting = Doing(rawValue: 1 << 13)
+        static let boxed = Doing(rawValue: 1 << 14)
+        /// Looking straight at you, after knocking the pencil off.
+        static let staring = Doing(rawValue: 1 << 15)
+        /// Eyes wide.
+        static let alert: Doing = [.puffed, .hunting]
+        /// Busy with something that an idle move would interrupt.
+        static let busy: Doing = [.asleep, .chinDown, .hunting, .boxed, .puffed, .yawning]
+        /// Eyes shut already, or about to be, so no blink.
+        static let notBlinking: Doing = [.asleep, .happy, .slowBlinking, .yawning, .grooming]
+    }
+
+    /// The face always shows what it's doing.
+    private var doing: Doing = [] {
+        didSet { if doing != oldValue { updateFace() } }
+    }
+    /// Until when (system uptime) happy eyes are wanted: whatever wants them
+    /// longest, so a short move can't end a longer one's.
+    private var happyUntil: TimeInterval = 0
+    /// When the quiet spell last started over (system uptime).
+    private var quietSince: TimeInterval?
     /// Where the eyes look, in grid points from the middle.
     private var gaze = CGPoint.zero
     private var pace = CatPace()
@@ -152,6 +176,7 @@ final class NotesCat: NSView {
     private weak var pointerHost: NSView?
     private var pointerArea: NSTrackingArea?
     private var hoverArea: NSTrackingArea?
+    private var dayObserver: (any NSObjectProtocol)?
 
     init() {
         super.init(frame: .zero)
@@ -165,6 +190,10 @@ final class NotesCat: NSView {
         recolor()
         resetProps()
         updateFace()
+        // At midnight, so a new month brings its hat while the panel stays open.
+        dayObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateHat() }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -384,13 +413,17 @@ final class NotesCat: NSView {
     /// The panel opened.
     func shown() {
         isShown = true
+        updateHat()
+        restart()
+    }
+
+    private func updateHat() {
         let hat = CatHat.on(.now)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         santa.isHidden = hat != .santa
         pumpkin.isHidden = hat != .pumpkin
         CATransaction.commit()
-        restart()
     }
 
     /// The panel closed: everything stops, and it's awake when it opens again.
@@ -419,26 +452,12 @@ final class NotesCat: NSView {
     private func stop() {
         pending.values.forEach { $0.cancel() }
         pending.removeAll()
-        isAsleep = false
-        isHappy = false
-        isProud = false
-        isSlowBlinking = false
-        isInnocent = false
-        isSayingMrrp = false
-        isYawning = false
-        isStretching = false
-        isGrooming = false
-        isLicking = false
-        isDrowsy = false
-        isChinDown = false
-        isPuffed = false
-        isHunting = false
-        isBoxed = false
-        isStaring = false
+        doing = []
+        happyUntil = 0
+        quietSince = nil
         pounce.ended()
         updateLoops()
         resetProps()
-        updateFace()
         updatePose(animated: false)
         for part in [whole, body, pawL, pawR, head, earL, earR, tail, pencil, box, groomPaw] { part.removeAllAnimations() }
         tailShapes.forEach { $0.removeAllAnimations() }
@@ -480,24 +499,21 @@ final class NotesCat: NSView {
                 pop(.spark)
             }
         case .pinned:
-            isProud = true
+            doing.insert(.proud)
             updatePose(animated: true)
             after(0.35, "slow blink") { [weak self] in
-                self?.isSlowBlinking = true
-                self?.updateFace()
-                self?.after(0.7, "slow blink open") { [weak self] in self?.isSlowBlinking = false; self?.updateFace() }
+                self?.doing.insert(.slowBlinking)
+                self?.after(0.7, "slow blink open") { [weak self] in self?.doing.remove(.slowBlinking) }
             }
-            after(1.5, "proud") { [weak self] in self?.isProud = false; self?.updatePose(animated: true) }
+            after(1.5, "proud") { [weak self] in self?.doing.remove(.proud); self?.updatePose(animated: true) }
         case .trashed:
             movePaw(.swat)
             after(0.23, "innocent") { [weak self] in
                 guard let self else { return }
-                self.isInnocent = true
-                self.updateFace()
+                self.doing.insert(.innocent)
                 self.updatePose(animated: true)
                 self.after(2.2, "innocent end") { [weak self] in
-                    self?.isInnocent = false
-                    self?.updateFace()
+                    self?.doing.remove(.innocent)
                     self?.updatePose(animated: true)
                 }
             }
@@ -520,7 +536,7 @@ final class NotesCat: NSView {
 
     private func pet() {
         guard isRunning else { return }
-        guard !isAsleep else { return wake() }
+        guard !doing.contains(.asleep) else { return wake() }
         stopIdleMove()
         stopDozing()
         restartDozing()
@@ -532,12 +548,18 @@ final class NotesCat: NSView {
     }
 
     private func beHappy(for seconds: Double, hearts: Int) {
-        isHappy = true
-        updateFace()
+        showHappy(for: seconds)
         purr(for: seconds * 0.7)
         pop(.heart, count: hearts)
         after(0.3, "purr word") { [weak self] in self?.pop(.purr) }
-        after(seconds, "happy") { [weak self] in self?.isHappy = false; self?.updateFace() }
+    }
+
+    /// Happy eyes for `seconds`, or for as long as something else already wants them.
+    private func showHappy(for seconds: Double) {
+        let now = ProcessInfo.processInfo.systemUptime
+        happyUntil = max(happyUntil, now + seconds)
+        doing.insert(.happy)
+        after(happyUntil - now, "happy") { [weak self] in self?.doing.remove(.happy) }
     }
 
     /// Wakes it if it's asleep or dozing off. Woken gently (typing, hovering,
@@ -546,14 +568,14 @@ final class NotesCat: NSView {
     private func wake(yawning: Bool = true) {
         guard isRunning else { return }
         stopDozing()
-        if isAsleep {
-            isAsleep = false
+        if doing.contains(.asleep) {
+            // In one go, so its eyes don't open for a moment before the yawn.
+            doing = doing.subtracting(.asleep).union(yawning ? [.yawning, .stretching] : [])
             moveTail(through: [Self.tailDown, Self.tailUp], duration: 0.9)
             updateLoops()
             if yawning {
                 yawnAndStretch()
             } else {
-                updateFace()
                 updatePose(animated: true)
                 hop()
             }
@@ -562,8 +584,20 @@ final class NotesCat: NSView {
     }
 
     /// Something happened: it dozes off after a while of nothing more, and
-    /// somewhere along the way does one idle move.
+    /// somewhere along the way does one idle move. Not while it listens to
+    /// Read Aloud: the quiet spell starts when the reading stops. Typing and
+    /// drags call this many times a second, and starting over once a second
+    /// is plenty.
     private func restartDozing() {
+        guard !Self.isListening else {
+            pending["doze"]?.cancel()
+            pending["idle"]?.cancel()
+            quietSince = nil
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let quietSince, now - quietSince < 1 { return }
+        quietSince = now
         after(CatIdle.dozeAfter, "doze") { [weak self] in self?.dozeOff() }
         after(CatIdle.moment(), "idle") { [weak self] in self?.idleMove() }
     }
@@ -571,17 +605,15 @@ final class NotesCat: NSView {
     /// Chin on paws, eyelids drooping, then asleep.
     private func dozeOff() {
         run("doze") { cat in
-            guard !cat.isAsleep else { return }
+            guard !cat.doing.contains(.asleep) else { return }
             cat.stopIdleMove()
-            cat.isChinDown = true
+            cat.doing.insert(.chinDown)
             cat.setChinPaws(true)
             cat.updatePose(animated: true, duration: 0.8)
             guard await cat.pause(0.7) else { return }
-            cat.isDrowsy = true
-            cat.updateFace()
+            cat.doing.insert(.drowsy)
             guard await cat.pause(1.2) else { return }
-            cat.isDrowsy = false
-            cat.isChinDown = false
+            cat.doing.subtract([.drowsy, .chinDown])
             cat.setChinPaws(false)
             cat.fallAsleep()
         }
@@ -589,12 +621,10 @@ final class NotesCat: NSView {
 
     /// Stops dozing off, if it had started to.
     private func stopDozing() {
-        guard isChinDown || isDrowsy else { return }
+        guard !doing.isDisjoint(with: [.chinDown, .drowsy]) else { return }
         pending["doze"]?.cancel()
-        isChinDown = false
-        isDrowsy = false
+        doing.subtract([.chinDown, .drowsy])
         setChinPaws(false)
-        updateFace()
         updatePose(animated: true)
     }
 
@@ -604,17 +634,14 @@ final class NotesCat: NSView {
         CATransaction.setDisableActions(Self.reduceMotion)
         pawsFront.opacity = on ? 1 : 0
         pawL.opacity = on ? 0 : 1
-        pawR.opacity = on || isGrooming ? 0 : 1
+        pawR.opacity = on || doing.contains(.grooming) ? 0 : 1
         CATransaction.commit()
     }
 
     private func fallAsleep() {
         guard isRunning else { return }
-        isAsleep = true
-        isHappy = false
-        isProud = false
-        isInnocent = false
-        updateFace()
+        doing = doing.subtracting([.happy, .proud, .innocent]).union(.asleep)
+        happyUntil = 0
         updatePose(animated: true)
         updateLoops()
         // Its tail down onto the ledge, then round behind it until the tip curls up by its front paw.
@@ -623,31 +650,40 @@ final class NotesCat: NSView {
 
     private func listeningChanged() {
         guard isRunning else { return }
-        if Self.isListening { wake() }
+        // Awake while it listens (`restartDozing` holds off dozing), then a
+        // quiet spell from when the reading stops.
+        if Self.isListening {
+            stopIdleMove()
+            wake()
+        } else {
+            restartDozing()
+        }
         updatePose(animated: true)
         updateLoops()
     }
 
     // MARK: Faces and poses
 
+    /// Eyes wide while it's startled or watching a drag.
+    private var eyeScale: CGFloat { doing.isDisjoint(with: .alert) ? 1 : 1.18 }
+
     /// Which eyes and mouth show. Kept with Reduce Motion.
     private func updateFace() {
-        let shut = isAsleep || isSlowBlinking || isYawning || isGrooming
-        let happy = isHappy && !shut
-        let mouthBusy = isYawning || isLicking
+        let shut = !doing.isDisjoint(with: [.asleep, .slowBlinking, .yawning, .grooming])
+        let happy = doing.contains(.happy) && !shut
+        let mouthBusy = !doing.isDisjoint(with: [.yawning, .licking])
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         openEyes.forEach { $0.isHidden = shut || happy }
         happyEyes.forEach { $0.isHidden = !happy }
         shutEyes.forEach { $0.isHidden = !shut }
-        lids.forEach { $0.isHidden = !isDrowsy || shut }
-        blushes.forEach { $0.isHidden = !isHappy }
-        let wide: CGFloat = isPuffed || isHunting ? 1.18 : 1
-        openEyes.forEach { $0.transform = CATransform3DMakeScale(wide, wide, 1) }
-        yawnMouth.isHidden = !isYawning
-        tongue.isHidden = !isLicking || isYawning
-        openMouth.isHidden = !isSayingMrrp || mouthBusy
-        flatMouth.isHidden = !(isInnocent || isStaring) || isSayingMrrp || mouthBusy
+        lids.forEach { $0.isHidden = !doing.contains(.drowsy) || shut }
+        blushes.forEach { $0.isHidden = !doing.contains(.happy) }
+        openEyes.forEach { $0.transform = CATransform3DMakeScale(eyeScale, eyeScale, 1) }
+        yawnMouth.isHidden = !doing.contains(.yawning)
+        tongue.isHidden = !doing.contains(.licking) || doing.contains(.yawning)
+        openMouth.isHidden = !doing.contains(.sayingMrrp) || mouthBusy
+        flatMouth.isHidden = doing.isDisjoint(with: [.innocent, .staring]) || doing.contains(.sayingMrrp) || mouthBusy
         smile.isHidden = !openMouth.isHidden || !flatMouth.isHidden || mouthBusy
         CATransaction.commit()
         updateGaze(animated: false)
@@ -662,34 +698,34 @@ final class NotesCat: NSView {
         var earTurn: CGFloat = 0  // degrees, outward
         var earsUp = false
         if !Self.reduceMotion {
-            if isAsleep {
+            if doing.contains(.asleep) {
                 headPose = Self.pose(y: -4, degrees: -5)
                 earTurn = 9
-            } else if isChinDown {
+            } else if doing.contains(.chinDown) {
                 headPose = Self.pose(y: -7, degrees: -3)
                 earTurn = 9
-            } else if isGrooming {
+            } else if doing.contains(.grooming) {
                 headPose = Self.pose(x: 3, y: -6, degrees: -10)
-            } else if isStretching {
+            } else if doing.contains(.stretching) {
                 headPose = Self.pose(x: -3, y: 2, degrees: 9)
-            } else if isHunting {
+            } else if doing.contains(.hunting) {
                 headPose = Self.pose(y: -3)
                 earTurn = -6
-            } else if isProud {
+            } else if doing.contains(.proud) {
                 headPose = CATransform3DScale(CATransform3DMakeTranslation(0, 4, 0), 1.05, 1.05, 1)
-            } else if isInnocent {
+            } else if doing.contains(.innocent) {
                 headPose = CATransform3DMakeRotation(CatPen.radians(-7), 0, 0, 1)
             }
-            if isYawning { earTurn = 14 }
-            if isPuffed { earTurn = 24 }
-            earsUp = Self.isListening && !isAsleep && earTurn == 0
-            if isStretching {
+            if doing.contains(.yawning) { earTurn = 14 }
+            if doing.contains(.puffed) { earTurn = 24 }
+            earsUp = Self.isListening && !doing.contains(.asleep) && earTurn == 0
+            if doing.contains(.stretching) {
                 pawShift = -11
                 bodyPose = CATransform3DScale(CATransform3DMakeTranslation(-2.3, 0, 0), 1.05, 1, 1)
             }
-            if isPuffed {
+            if doing.contains(.puffed) {
                 wholePose = CATransform3DMakeScale(1.08, 1.08, 1)
-            } else if isBoxed {
+            } else if doing.contains(.boxed) {
                 wholePose = CATransform3DMakeTranslation(0, -7, 0)
             }
         }
@@ -738,7 +774,9 @@ final class NotesCat: NSView {
     }
 
     private func updateGaze(animated: Bool) {
-        let offset = isInnocent ? CGPoint(x: 2.6, y: 1.4) : isStaring ? .zero : isDrowsy ? CGPoint(x: 0, y: -1) : gaze
+        let offset = doing.contains(.innocent) ? CGPoint(x: 2.6, y: 1.4)
+            : doing.contains(.staring) ? .zero
+            : doing.contains(.drowsy) ? CGPoint(x: 0, y: -1) : gaze
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.15)
         CATransaction.setDisableActions(!animated || Self.reduceMotion)
@@ -817,9 +855,7 @@ final class NotesCat: NSView {
     private func nod() {
         play([Self.keyframes("transform.translation.y", [0, -3, 0, -2.5, 0], at: [0, 0.25, 0.5, 0.75, 1])],
              on: head, duration: 0.7, key: "nod")
-        isHappy = true
-        updateFace()
-        after(0.9, "happy") { [weak self] in self?.isHappy = false; self?.updateFace() }
+        showHappy(for: 0.9)
     }
 
     private func purr(for seconds: Double) {
@@ -830,10 +866,12 @@ final class NotesCat: NSView {
     }
 
     private func blink() {
-        guard !isAsleep, !isHappy, !isSlowBlinking, !isYawning, !isGrooming else { return }
+        guard doing.isDisjoint(with: .notBlinking) else { return }
+        // From the eyes' height as they are: wide open, say.
+        let height = eyeScale
         for eye in openEyes {
             let blink = CAKeyframeAnimation(keyPath: "transform.scale.y")
-            blink.values = [1, 0.1, 1]
+            blink.values = [height, height * 0.1, height]
             blink.keyTimes = [0, 0.5, 1]
             blink.duration = 0.13
             eye.add(blink, forKey: "blink")
@@ -842,17 +880,14 @@ final class NotesCat: NSView {
 
     /// Woken up: a big yawn with its ears back, front paws sliding out.
     private func yawnAndStretch() {
+        doing.formUnion([.yawning, .stretching])
+        updatePose(animated: true, duration: 0.5)
         run("yawn") { cat in
-            cat.isYawning = true
-            cat.isStretching = true
-            cat.updateFace()
-            cat.updatePose(animated: true, duration: 0.5)
             guard await cat.pause(1.3) else { return }
-            cat.isYawning = false
-            cat.updateFace()
+            cat.doing.remove(.yawning)
             cat.updatePose(animated: true)
             guard await cat.pause(0.15) else { return }
-            cat.isStretching = false
+            cat.doing.remove(.stretching)
             cat.updatePose(animated: true, duration: 0.45)
             guard await cat.pause(0.6) else { return }
             cat.blink()
@@ -861,9 +896,9 @@ final class NotesCat: NSView {
 
     /// Petted again and again: left paw, right paw, purring with happy eyes.
     private func knead() {
+        // Six steps 0.32 s apart, and a moment after.
+        showHappy(for: 2.2)
         run("knead") { cat in
-            cat.isHappy = true
-            cat.updateFace()
             cat.purr(for: 2)
             cat.pop(.purr)
             for step in 0..<6 {
@@ -872,9 +907,6 @@ final class NotesCat: NSView {
                 if step == 1 || step == 4 { cat.pop(.heart) }
                 guard await cat.pause(0.32) else { return }
             }
-            guard await cat.pause(0.3) else { return }
-            cat.isHappy = false
-            cat.updateFace()
         }
     }
 
@@ -883,10 +915,11 @@ final class NotesCat: NSView {
         guard isRunning else { return }
         stopIdleMove()
         wake(yawning: false)
+        // Startled out of a yawn (the first of the batch woke it).
+        pending["yawn"]?.cancel()
+        doing.subtract([.yawning, .stretching])
         run("puff") { cat in
-            cat.isPuffed = true
-            cat.isSayingMrrp = true
-            cat.updateFace()
+            cat.doing.formUnion([.puffed, .sayingMrrp])
             cat.updatePose(animated: true, duration: 0.2)
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.2)
@@ -897,9 +930,7 @@ final class NotesCat: NSView {
             cat.hop()
             cat.pop(.bang)
             guard await cat.pause(1.1) else { return }
-            cat.isPuffed = false
-            cat.isSayingMrrp = false
-            cat.updateFace()
+            cat.doing.subtract([.puffed, .sayingMrrp])
             cat.updatePose(animated: true, duration: 0.5)
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.5)
@@ -915,7 +946,7 @@ final class NotesCat: NSView {
     /// A new note: it hops into a note-shaped box for a moment, pleased.
     private func hopIntoBox() {
         run("box") { cat in
-            cat.isBoxed = true
+            cat.doing.insert(.boxed)
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.3)
             CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.3, 1.4, 0.5, 1))
@@ -927,14 +958,10 @@ final class NotesCat: NSView {
             cat.updatePose(animated: true, duration: 0.3)
             cat.hop()
             guard await cat.pause(0.4) else { return }
-            cat.isHappy = true
-            cat.updateFace()
+            cat.showHappy(for: 1.6)
             cat.pop(.note)
-            guard await cat.pause(1.6) else { return }
-            cat.isHappy = false
-            cat.updateFace()
-            guard await cat.pause(0.3) else { return }
-            cat.isBoxed = false
+            guard await cat.pause(1.9) else { return }
+            cat.doing.remove(.boxed)
             cat.updatePose(animated: true, duration: 0.3)
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.25)
@@ -948,21 +975,21 @@ final class NotesCat: NSView {
 
     /// In the box its paws are inside it, out of sight.
     private func boxPaws(hidden: Bool) {
-        pawL.opacity = hidden || isChinDown ? 0 : 1
-        pawR.opacity = hidden || isChinDown || isGrooming ? 0 : 1
+        pawL.opacity = hidden || doing.contains(.chinDown) ? 0 : 1
+        pawR.opacity = hidden || !doing.isDisjoint(with: [.chinDown, .grooming]) ? 0 : 1
     }
 
     // MARK: Idle moves: once in a quiet spell
 
     private func idleMove() {
-        guard isRunning, !Self.reduceMotion, !isAsleep, !isChinDown, !isHunting, !isBoxed, !isPuffed, !isYawning else { return }
+        guard isRunning, !Self.reduceMotion, doing.isDisjoint(with: .busy) else { return }
         Bool.random() ? groom() : playWithPencil()
     }
 
     /// A paw up a little, its head down to it, a few licks.
     private func groom() {
         run("idle move") { cat in
-            cat.isGrooming = true
+            cat.doing.insert(.grooming)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             cat.groomPaw.transform = CATransform3DMakeTranslation(0, -9, 0)
@@ -973,7 +1000,6 @@ final class NotesCat: NSView {
             cat.groomPaw.transform = CATransform3DIdentity
             cat.pawR.opacity = 0
             CATransaction.commit()
-            cat.updateFace()
             cat.updatePose(animated: true, duration: 0.35)
             guard await cat.pause(0.45) else { return }
             for lick in 0..<4 {
@@ -991,8 +1017,7 @@ final class NotesCat: NSView {
     }
 
     private func lick(_ on: Bool) {
-        isLicking = on
-        updateFace()
+        if on { doing.insert(.licking) } else { doing.remove(.licking) }
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.15)
         groomPaw.transform = on ? CATransform3DMakeTranslation(-0.6, 1.8, 0) : CATransform3DIdentity
@@ -1000,15 +1025,13 @@ final class NotesCat: NSView {
     }
 
     private func endGrooming() {
-        isGrooming = false
-        isLicking = false
+        doing.subtract([.grooming, .licking])
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.2)
         groomPaw.opacity = 0
         groomPaw.transform = CATransform3DMakeTranslation(0, -9, 0)
-        pawR.opacity = isChinDown ? 0 : 1
+        pawR.opacity = doing.contains(.chinDown) ? 0 : 1
         CATransaction.commit()
-        updateFace()
         updatePose(animated: true, duration: 0.35)
     }
 
@@ -1046,17 +1069,13 @@ final class NotesCat: NSView {
             CATransaction.commit()
             guard await cat.pause(0.7) else { return }
             cat.gaze = .zero
-            cat.isStaring = true
-            cat.updateFace()
+            cat.doing.insert(.staring)
             guard await cat.pause(0.7) else { return }
-            cat.isSlowBlinking = true
-            cat.updateFace()
+            cat.doing.insert(.slowBlinking)
             guard await cat.pause(0.5) else { return }
-            cat.isSlowBlinking = false
-            cat.updateFace()
+            cat.doing.remove(.slowBlinking)
             guard await cat.pause(0.7) else { return }
-            cat.isStaring = false
-            cat.updateFace()
+            cat.doing.remove(.staring)
         }
     }
 
@@ -1064,15 +1083,13 @@ final class NotesCat: NSView {
     private func stopIdleMove() {
         pending["idle move"]?.cancel()
         pending["idle move"] = nil
-        if isGrooming || isLicking { endGrooming() }
-        if pencil.opacity > 0 || isStaring {
+        if !doing.isDisjoint(with: [.grooming, .licking]) { endGrooming() }
+        if pencil.opacity > 0 || doing.contains(.staring) {
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.2)
             pencil.opacity = 0
             CATransaction.commit()
-            isStaring = false
-            isSlowBlinking = false
-            updateFace()
+            doing.subtract([.staring, .slowBlinking])
         }
     }
 
@@ -1080,13 +1097,12 @@ final class NotesCat: NSView {
 
     private func dragMoved(to point: NSPoint) {
         guard isRunning, let window, window.frame.contains(point) else { return }
-        guard !isAsleep else { return wake(yawning: false) }
+        guard !doing.contains(.asleep) else { return wake(yawning: false) }
         stopIdleMove()
         stopDozing()
         restartDozing()
-        if !isHunting {
-            isHunting = true
-            updateFace()
+        if !doing.contains(.hunting) {
+            doing.insert(.hunting)
             updatePose(animated: true)
             updateLoops()
         }
@@ -1101,9 +1117,8 @@ final class NotesCat: NSView {
 
     private func endHunt() {
         pounce.ended()
-        guard isHunting else { return }
-        isHunting = false
-        updateFace()
+        guard doing.contains(.hunting) else { return }
+        doing.remove(.hunting)
         updatePose(animated: true)
         updateLoops()
     }
@@ -1135,11 +1150,11 @@ final class NotesCat: NSView {
     private func updateLoops() {
         let running = isRunning
         let moving = running && !Self.reduceMotion
-        swing(tail, key: "sway", on: moving && !isAsleep, from: 5, to: -6, duration: 1.8)
-        swing(head, key: "tilt", on: moving && !isAsleep && Self.isListening, from: 11, to: -7, duration: 1.2)
+        swing(tail, key: "sway", on: moving && !doing.contains(.asleep), from: 5, to: -6, duration: 1.8)
+        swing(head, key: "tilt", on: moving && !doing.contains(.asleep) && Self.isListening, from: 11, to: -7, duration: 1.2)
         // Watching a drag: its back end wiggles, ready to pounce.
-        for part in [body, tail] { shuffle(part, on: moving && isHunting) }
-        if moving && isAsleep {
+        for part in [body, tail] { shuffle(part, on: moving && doing.contains(.hunting)) }
+        if moving && doing.contains(.asleep) {
             if body.animation(forKey: "breathe") == nil {
                 let breath = CABasicAnimation(keyPath: "transform.scale.y")
                 breath.fromValue = 0
@@ -1154,9 +1169,9 @@ final class NotesCat: NSView {
         } else {
             body.removeAnimation(forKey: "breathe")
         }
-        loop("blink", on: running && !isAsleep && !Self.reduceMotion, every: 2.6...5.8) { [weak self] in self?.blink() }
-        loop("z", on: running && isAsleep, every: 1.3...1.3) { [weak self] in self?.pop(.z) }
-        loop("note", on: running && Self.isListening && !isAsleep, every: 1.6...1.6) { [weak self] in self?.pop(.note) }
+        loop("blink", on: running && !doing.contains(.asleep) && !Self.reduceMotion, every: 2.6...5.8) { [weak self] in self?.blink() }
+        loop("z", on: running && doing.contains(.asleep), every: 1.3...1.3) { [weak self] in self?.pop(.z) }
+        loop("note", on: running && Self.isListening && !doing.contains(.asleep), every: 1.6...1.6) { [weak self] in self?.pop(.note) }
     }
 
     /// Back and forth between two angles, forever, while `on`.
@@ -1327,13 +1342,13 @@ final class NotesCat: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard isRunning, !isAsleep, !isStaring else { return }
+        guard isRunning, !doing.contains(.asleep), !doing.contains(.staring) else { return }
         look(at: NSEvent.mouseLocation)
     }
 
     override func mouseEntered(with event: NSEvent) {
         guard isRunning else { return }
-        if isAsleep {
+        if doing.contains(.asleep) {
             wake()
         } else {
             twitch()
@@ -1351,7 +1366,7 @@ final class NotesCat: NSView {
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { isAsleep ? "Cat, asleep" : "Cat" }
+    override func accessibilityLabel() -> String? { doing.contains(.asleep) ? "Cat, asleep" : "Cat" }
     override func accessibilityHelp() -> String? { "Pet the cat" }
     override func accessibilityPerformPress() -> Bool {
         pet()

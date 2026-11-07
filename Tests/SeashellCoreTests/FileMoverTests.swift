@@ -207,6 +207,14 @@ struct FileMoverTests {
         #expect(try FileSize.measure(source.appending(path: "Trip")).items == 4)
     }
 
+    @Test func folderSizeLeavesOutExtraInformationFiles() throws {
+        try folder.file("Downloads/Trip/a.txt", "12345")
+        let before = try FileSize.measure(source.appending(path: "Trip"))
+        // What a FAT or exFAT disk keeps beside a file for its extra information.
+        try folder.file("Downloads/Trip/._a.txt", "4096 bytes of attributes")
+        #expect(try FileSize.measure(source.appending(path: "Trip")) == before)
+    }
+
     static func tinyImage(as type: UTType, width: Int = 2, height: Int = 2, orientation: Int = 1) throws -> Data {
         let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                              space: CGColorSpaceCreateDeviceRGB(),

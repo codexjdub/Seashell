@@ -22,12 +22,24 @@ public struct PetStreak: Sendable {
 
 /// A big batch arriving on the shelves (from an iPhone, another Mac or
 /// Finder) puffs the cat up; a few things just wake her.
-public enum ArrivalBurst {
+public struct ArrivalBurst: Sendable {
     public static let bigBatch = 5
+    /// A batch can turn up in parts a moment apart (Seashell notices its first
+    /// file straight away and the rest just after), so what arrives within
+    /// this many seconds counts together.
+    public static let window: TimeInterval = 2
 
-    /// `before` and `after` count what has arrived since the panel was last open.
-    public static func isBig(from before: Int, to after: Int) -> Bool {
-        after - before >= bigBatch
+    private var recent: [(at: TimeInterval, count: Int)] = []
+
+    public init() {}
+
+    /// `count` more arrived at `time` (seconds, on a clock that doesn't jump).
+    /// True when that makes a big batch, once per batch.
+    public mutating func arrived(_ count: Int, at time: TimeInterval) -> Bool {
+        recent.removeAll { time - $0.at > Self.window }
+        let before = recent.reduce(0) { $0 + $1.count }
+        recent.append((time, count))
+        return before < Self.bigBatch && before + count >= Self.bigBatch
     }
 }
 

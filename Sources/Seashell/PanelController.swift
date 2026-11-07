@@ -71,6 +71,8 @@ final class PanelController: NSObject {
     private let dragPasteboard = NSPasteboard(name: .drag)
     /// Drag pasteboard change count at a left press outside the panel, until its release.
     private var changeCountAtPressOutside: Int?
+    /// Items dragged out of a shelf, until they leave the panel or are let go.
+    private var dragOutWatch: Task<Void, Never>?
 
     init(store: StashStore, notesStore: NotesStore, noteWindows: NoteWindows, mover: FileMover, dropper: StashDropper) {
         stash = StashPanelController(store: store, mover: mover, dropper: dropper)
@@ -79,7 +81,7 @@ final class PanelController: NSObject {
         stash.onDraggedOut = { [weak self] point in self?.droppedElsewhere(at: point) }
         notes.onDraggedOut = { [weak self] point in self?.droppedElsewhere(at: point) }
         stash.onShelfDrop = { [weak self] in self?.notes.catReact(.shelfDrop) }
-        stash.onDragOutBegan = { [weak self] in self?.notes.catReact(.dragOut) }
+        stash.onDragOutBegan = { [weak self] in self?.waveWhenDragLeaves() }
         observeChanges { [weak self] in self?.textSizeChanged() }
     }
 
@@ -198,6 +200,19 @@ final class PanelController: NSObject {
             MainActor.assumeIsolated { self?.finishClosing() }
         })
         Log.info("Panel closed (\(reason))")
+    }
+
+    /// The notes cat waves bye-bye once items dragged out of a shelf leave the
+    /// panel; not when they only go onto another of its tabs.
+    private func waveWhenDragLeaves() {
+        dragOutWatch?.cancel()
+        dragOutWatch = Task { [weak self] in
+            while !Task.isCancelled, NSEvent.pressedMouseButtons & 1 != 0 {
+                guard let self, isOpen else { return }
+                if !panelFrame.contains(NSEvent.mouseLocation) { return notes.catReact(.dragOut) }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
     }
 
     /// After an item is dropped into another app, typing should go there, not to

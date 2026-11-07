@@ -105,9 +105,11 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     private static var titleBarHeight: CGFloat { UIScale.pt(26) }
 
     private(set) var shelfName: String
-    /// Tiles across and rows down; more items scroll.
+    /// Tiles across and rows down as you sized it, kept for next time; more items scroll.
     private(set) var columns: Int
     private(set) var rows: Int
+    /// What's shown: the same, or as much as fits on a smaller screen.
+    private var shown: (columns: Int, rows: Int)
     /// Moved or resized.
     var onFrameChange: (() -> Void)?
     var onClose: (() -> Void)?
@@ -137,6 +139,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         self.shelfName = shelfName
         self.columns = columns
         self.rows = rows
+        shown = (columns, rows)
         self.store = store
         self.mover = mover
         self.dropper = dropper
@@ -151,19 +154,24 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     }
 
     func show(topLeft point: NSPoint) {
+        place(topLeft: point)
+        window.orderFrontRegardless()
+    }
+
+    /// Puts the top left corner at `point`, at the size you chose or as much
+    /// of it as fits on that screen (one smaller than where you sized it), and
+    /// back on a screen if its spot is gone (a display unplugged).
+    private func place(topLeft point: NSPoint) {
         var frame = NSRect(origin: NSPoint(x: point.x, y: point.y - window.frame.height), size: window.frame.size)
-        // Back on a screen if its spot is gone (a display unplugged), and no
-        // bigger than that screen (one smaller than where it was made bigger).
         let screen = NSScreen.screens.first { $0.visibleFrame.intersects(frame) } ?? NSScreen.main
+        let fitting = screen.map { gridFitting($0.visibleFrame.size) } ?? (columns: columns, rows: rows)
+        frame.size = setShown(columns: fitting.columns, rows: fitting.rows)
+        frame.origin.y = point.y - frame.height
         if let visible = screen?.visibleFrame {
-            let fitting = gridFitting(visible.size)
-            frame.size = setGrid(columns: fitting.columns, rows: fitting.rows)
-            frame.origin.y = point.y - frame.height
             frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - frame.width)
             frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
         }
         window.setFrame(frame, display: true)
-        window.orderFrontRegardless()
     }
 
     func rename(to name: String) {
@@ -204,17 +212,16 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         layout.invalidateLayout()
         grid.reloadData()
         for (constraint, base) in sealConstraints { constraint.constant = UIScale.pt(base) }
-        // The same tiles across and down, bigger or smaller; the top left corner stays put.
-        let size = setGrid(columns: columns, rows: rows)
+        // The same tiles across and down, bigger or smaller, as far as the
+        // screen allows; the top left corner stays put.
         let old = window.frame
-        window.setFrame(NSRect(x: old.minX, y: old.maxY - size.height, width: size.width, height: size.height), display: true)
+        place(topLeft: NSPoint(x: old.minX, y: old.maxY))
     }
 
-    /// Takes on `columns` × `rows` and returns the window's size for them,
+    /// Shows `columns` × `rows` and returns the window's size for them,
     /// leaving the window itself to the caller.
-    private func setGrid(columns: Int, rows: Int) -> NSSize {
-        self.columns = columns
-        self.rows = rows
+    private func setShown(columns: Int, rows: Int) -> NSSize {
+        shown = (columns, rows)
         let size = windowSize(columns: columns, rows: rows)
         sealCenter?.constant = Self.sealOffset(inHeight: size.height)
         return size
@@ -232,7 +239,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
                       height: TileGrid.length(of: rows, tile: tile.height, spacing: Self.spacing) + Self.extraHeight)
     }
 
-    /// Up to the current columns and rows, as many as fit in `space`.
+    /// Up to the columns and rows you chose, as many as fit in `space`.
     private func gridFitting(_ space: NSSize) -> (columns: Int, rows: Int) {
         let tile = StashItemCell.tileSize
         let across = TileGrid.count(fitting: space.width - Self.extraWidth - UIScale.pt(Seal.sideRoom), tile: tile.width, spacing: Self.spacing)
@@ -327,24 +334,29 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         resizeDrag.height += delta.height
         let tile = StashItemCell.tileSize
         let side = UIScale.pt(Seal.sideRoom)
-        var newColumns = columns
-        var newRows = rows
-        if !edges.isDisjoint(with: [.left, .right]) {
+        var newColumns = shown.columns
+        var newRows = shown.rows
+        let across = !edges.isDisjoint(with: [.left, .right])
+        let down = !edges.isDisjoint(with: [.top, .bottom])
+        if across {
             // Dragging right widens from the right edge and narrows from the left.
             let width = start.width + (edges.contains(.left) ? -resizeDrag.width : resizeDrag.width)
             let room = edges.contains(.left) ? start.maxX - visible.minX : visible.maxX - start.minX
             let most = TileGrid.count(fitting: room - Self.extraWidth - side, tile: tile.width, spacing: Self.spacing)
             newColumns = TileGrid.count(nearest: width - Self.extraWidth - side, tile: tile.width, spacing: Self.spacing, maximum: most)
         }
-        if !edges.isDisjoint(with: [.top, .bottom]) {
+        if down {
             // Dragging down lowers the bottom edge, or the top edge.
             let height = start.height + (edges.contains(.top) ? -resizeDrag.height : resizeDrag.height)
             let room = edges.contains(.top) ? visible.maxY - start.minY : start.maxY - visible.minY
             let most = TileGrid.count(fitting: room - Self.extraHeight, tile: tile.height, spacing: Self.spacing)
             newRows = TileGrid.count(nearest: height - Self.extraHeight, tile: tile.height, spacing: Self.spacing, maximum: most)
         }
-        guard newColumns != columns || newRows != rows else { return }
-        let size = setGrid(columns: newColumns, rows: newRows)
+        // Only the way you drag is what you chose; the other may just be what fits.
+        if across { columns = newColumns }
+        if down { rows = newRows }
+        guard newColumns != shown.columns || newRows != shown.rows else { return }
+        let size = setShown(columns: newColumns, rows: newRows)
         let x = edges.contains(.left) ? start.maxX - size.width : start.minX
         let y = edges.contains(.top) ? start.minY : start.maxY - size.height
         window.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
@@ -497,7 +509,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     // MARK: Building
 
     private func makeWindow() -> NSPanel {
-        let window = TearOffWindow(contentRect: NSRect(origin: .zero, size: windowSize(columns: columns, rows: rows)),
+        let window = TearOffWindow(contentRect: NSRect(origin: .zero, size: windowSize(columns: shown.columns, rows: shown.rows)),
                                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.level = .floating
         window.isFloatingPanel = true
@@ -589,7 +601,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         sealConstraints = scaled.map { (constraint: $0.0, base: $0.1) }
         for (constraint, base) in sealConstraints { constraint.constant = UIScale.pt(base) }
         let sealCenter = seal.centerYAnchor.constraint(equalTo: background.topAnchor,
-                                                       constant: Self.sealOffset(inHeight: windowSize(columns: columns, rows: rows).height))
+                                                       constant: Self.sealOffset(inHeight: windowSize(columns: shown.columns, rows: shown.rows).height))
         self.sealCenter = sealCenter
         NSLayoutConstraint.activate(sealConstraints.map(\.constraint) + [
             background.leadingAnchor.constraint(equalTo: container.leadingAnchor),

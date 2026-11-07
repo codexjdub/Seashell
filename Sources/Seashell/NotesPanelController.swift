@@ -577,7 +577,10 @@ extension NotesPanelController: NSTextViewDelegate {
     func textDidChange(_ notification: Notification) {
         editor.textChanged()
         let textView = editor.textView
-        cat.typed(caret: textView.firstRect(forCharacterRange: textView.selectedRange(), actualRange: nil))
+        // A ticked to-do gets its own reaction (`onTick`).
+        if !textView.isTickingByClick {
+            cat.typed(caret: textView.firstRect(forCharacterRange: textView.selectedRange(), actualRange: nil))
+        }
         if editor.note == nil, !isDraft {
             // Typing with nothing open starts a new note.
             isDraft = true

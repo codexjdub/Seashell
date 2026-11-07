@@ -14,6 +14,8 @@ import SeashellCore
 final class NoteTextView: NSTextView, NSTextStorageDelegate {
     /// A to-do was ticked with a click; true if every to-do in the note is now done.
     var onTick: ((_ allDone: Bool) -> Void)?
+    /// While a click ticks or unticks a to-do: the text changes, but nothing was typed.
+    private(set) var isTickingByClick = false
 
     static func make() -> NoteTextView {
         let editor = NoteTextView()
@@ -60,7 +62,9 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         if event.clickCount == 1, event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
            let item = checklistItem(at: event) {
             window?.makeFirstResponder(self)
+            isTickingByClick = true
             apply(Checklist.toggle(item))
+            isTickingByClick = false
             if !item.isDone { onTick?(Checklist.items(in: string).allSatisfy(\.isDone)) }
             return
         }

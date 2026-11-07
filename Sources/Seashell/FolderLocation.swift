@@ -92,8 +92,14 @@ enum FolderLocation {
     /// keeps using the old folder and says why.
     private static func finishMove() async {
         guard let sourcePath = UserDefaults.standard.string(forKey: moveFromKey) else { return }
-        UserDefaults.standard.removeObject(forKey: moveFromKey)
+        // Kept until the folder is in its new place, so a move cut short
+        // (Seashell force-quit, say, or the Mac losing power) is tried again
+        // at the next launch.
+        let key = moveFromKey
+        defer { UserDefaults.standard.removeObject(forKey: key) }
         let source = URL(filePath: sourcePath, directoryHint: .isDirectory)
+        // Already gone: moved by a launch cut short just after.
+        guard FileManager.default.fileExists(atPath: source.path(percentEncoded: false)) else { return }
         let oldParent = source.deletingLastPathComponent()
         let plan: FolderMove.Plan
         do {
@@ -114,7 +120,9 @@ enum FolderLocation {
         case .move(let from, let to):
             Log.info("Moving Seashell’s folder from \(from.path(percentEncoded: false)) to \(to.path(percentEncoded: false))")
             let progress = MoveProgress(to: to)
-            let result = await Task.detached { Result { try FolderMove.move(from: from, to: to) } }.value
+            let result = await Task.detached {
+                Result { try FolderMove.move(from: from, to: to, onceInPlace: { UserDefaults.standard.removeObject(forKey: key) }) }
+            }.value
             progress.finish()
             switch result {
             case .success(nil):
@@ -244,8 +252,7 @@ enum FolderLocation {
     /// How a folder reads in messages: `~/Documents/Seashell`, or
     /// `iCloud Drive/Projects/Seashell`.
     static func display(_ url: URL) -> String {
-        var path = url.path(percentEncoded: false)
-        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        let path = url.plainPath
         let iCloudDrive = NSHomeDirectory() + "/Library/Mobile Documents/com~apple~CloudDocs"
         if path == iCloudDrive || path.hasPrefix(iCloudDrive + "/") { return "iCloud Drive" + path.dropFirst(iCloudDrive.count) }
         return (path as NSString).abbreviatingWithTildeInPath
@@ -253,9 +260,7 @@ enum FolderLocation {
 
     /// A folder's name as Finder shows it.
     static func name(of url: URL) -> String {
-        var path = url.path(percentEncoded: false)
-        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        return FileManager.default.displayName(atPath: path)
+        FileManager.default.displayName(atPath: url.plainPath)
     }
 
     /// Where Main is, the way Finder's folders lead there.

@@ -166,6 +166,7 @@ final class SettingsWindow: NSObject {
                                                 documentsButton])
         folderButtons.spacing = 8
         let inICloud = FolderLocation.isInICloud
+        let storageNote = Self.note("Everything in Stash uploads to iCloud and counts against your storage.")
 
         let empty = NSGridCell.emptyContentView
         let grid = NSGridView(views: [
@@ -178,7 +179,7 @@ final class SettingsWindow: NSObject {
             [empty, folderButtons],
             [empty, Self.note(inICloud ? "In iCloud Drive, so your other Macs have it too." : "Not in iCloud Drive, so only this Mac has it.")],
             [Self.label("Ask before stashing:"), largeFilePopup],
-            [empty, Self.note("Everything in Stash uploads to iCloud and counts against your storage.")],
+            [empty, storageNote],
             [Self.label("Shake to show the shelf:"), shakePopup],
             [empty, Self.note("Shake while dragging something to drop it; ⌥-shake to grab from Stash.")],
             [Self.label("Ignore shakes in:"), ignoredApps],
@@ -192,15 +193,19 @@ final class SettingsWindow: NSObject {
         grid.columnSpacing = 8
         grid.rowAlignment = .firstBaseline
         grid.column(at: 0).xPlacement = .trailing
+        // Rows found by what's in them, so adding one doesn't shift the others.
+        let row = { (view: NSView) in grid.cell(for: view)?.row }
         // A little more room above each group.
-        for row in [3, 5, 8, 10, 13, 14, 16] { grid.row(at: row).topPadding = 8 }
+        for first in [loginCheckbox, folderPath, largeFilePopup, shakePopup, pullDownCheckbox, shortcutPopup, catCheckbox] {
+            row(first)?.topPadding = 8
+        }
         // The list has no baseline: line its label up with the top of the list.
-        grid.row(at: 12).rowAlignment = .none
-        grid.row(at: 12).yPlacement = .top
-        loginNoteRow = grid.row(at: 4)
+        row(ignoredApps)?.rowAlignment = .none
+        row(ignoredApps)?.yPlacement = .top
+        loginNoteRow = row(loginNote)
         loginNoteRow?.isHidden = true
         // Only iCloud counts it against storage.
-        grid.row(at: 9).isHidden = !inICloud
+        row(storageNote)?.isHidden = !inICloud
         grid.translatesAutoresizingMaskIntoConstraints = false
 
         let content = NSView()

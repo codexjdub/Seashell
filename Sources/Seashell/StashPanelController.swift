@@ -14,7 +14,8 @@ final class StashPanelController: NSViewController {
     /// Something was dropped onto a shelf here (from another app, or moved
     /// from the grid onto a tab), for the notes cat to nod at.
     var onShelfDrop: (() -> Void)?
-    /// Items started being dragged out of the grid, for the notes cat to wave at.
+    /// Items started being dragged out of the grid, for the notes cat to wave
+    /// at once they leave the panel.
     var onDragOutBegan: (() -> Void)?
     /// A tab dragged out of the panel: that shelf, and where it was let go.
     var onTearOff: ((Shelf, NSPoint) -> Void)?
