@@ -108,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         tearOffs.restore()
         noteWindows.restore()
+        panel.restore()
         optionShakeWatcher.onShake = { point in
             guard AppSettings.shared.allowsShake() else { return }
             grabShelf.toggle(at: point)
@@ -124,7 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .pullDown:
                 guard settings.opensOnPullDown else { return }
                 panel.open(on: screen, reason: "pull down at top edge")
-            case .pushUp: panel.close(reason: "push up at top edge")
+            case .pushUp:
+                // A window taken out isn't at the top edge to push away.
+                guard !panel.isOut else { return }
+                panel.close(reason: "push up at top edge")
             }
         }
         // Pulling down needs scrolls all the time; pushing up only while the panel is open.

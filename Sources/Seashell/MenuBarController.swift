@@ -52,7 +52,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSWindowDelegate, NSDra
     /// the panel there; then settings; then Tips and About; then Quit.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let toggle = item(panel.isShowing ? "Close Seashell" : "Open Seashell", #selector(togglePanel))
+        let toggle = item(panel.togglesClosed ? "Close Seashell" : "Open Seashell", #selector(togglePanel))
         // Shows the keyboard shortcut from Settings beside it.
         let shortcut = AppSettings.shared.panelShortcut
         if let letter = shortcut.letter {

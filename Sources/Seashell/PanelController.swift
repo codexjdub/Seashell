@@ -2,9 +2,11 @@ import AppKit
 import SeashellCore
 
 /// The pull-down panel: slides out from under the menu bar on the display the
-/// pointer is on, and shows Stash (shelf tabs and items).
+/// pointer is on, and shows Stash (shelf tabs and items) and Notes. Taken out
+/// (the top button beside it), the same panel becomes an ordinary window you
+/// can move and size, until it's closed or put back.
 @MainActor
-final class PanelController: NSObject {
+final class PanelController: NSObject, NSWindowDelegate {
     private static let pinnedKey = "panelPinned"
     /// Just below the menu bar's, so it slides out from under it.
     static let level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
@@ -23,6 +25,17 @@ final class PanelController: NSObject {
             UserDefaults.standard.set(isPinned, forKey: Self.pinnedKey)
             updatePinButton()
         }
+    }
+    /// Taken out as a window: moves by any empty spot, resizes from every
+    /// edge, stays when you click elsewhere and sits among other windows.
+    /// Closing it puts it back for next time; open when Seashell quits, it
+    /// comes back where it was.
+    private(set) var isOut = false {
+        didSet { PanelLayoutMemory.isOut = isOut }
+    }
+    /// Taken out and pinned: above every other window.
+    private var isOnTop = PanelLayoutMemory.outOnTop {
+        didSet { PanelLayoutMemory.outOnTop = isOnTop }
     }
     /// The display it's open on.
     private var openDisplay: CGDirectDisplayID?
@@ -63,6 +76,10 @@ final class PanelController: NSObject {
         return button
     }()
     private lazy var pinButton: NSButton = PillButton(target: self, action: #selector(togglePin))
+    /// Takes it out as a window, or puts it back under the menu bar.
+    private lazy var outButton: NSButton = PillButton(target: self, action: #selector(toggleOut))
+    /// Only taken out: under the menu bar the top stays put.
+    private let topHandle = DragHandle(.vertical)
     /// The app icon at the top of the pill; opens Settings.
     private lazy var iconButton: SealView = {
         Seal.button(target: self, action: #selector(iconClicked), toolTip: "Seashell Settings")
@@ -90,13 +107,13 @@ final class PanelController: NSObject {
         _ = UIScale.factor
         for (constraint, base) in scaledConstraints { constraint.constant = UIScale.pt(base) }
         pill.layer?.cornerRadius = UIScale.pt(Self.pillWidth) / 2
-        updateCloseButton()
-        updatePinButton()
+        updateButtons()
         guard isOpen, let screen = panel.screen else { return }
         stash.closePreview()
+        let frame = isOut ? outWindowFrame() : windowFrame(on: screen)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.15
-            panel.animator().setFrame(windowFrame(on: screen), display: true)
+            panel.animator().setFrame(frame, display: true)
         }
     }
 
@@ -115,6 +132,24 @@ final class PanelController: NSObject {
         panelFrame.insetBy(dx: -sideSpace, dy: 0)
     }
 
+    /// Taken out: where it was left, at the size it was given, on screen.
+    private func outWindowFrame() -> CGRect {
+        let saved = PanelLayoutMemory.outFrame
+        let topLeft = saved?.topLeft ?? CGPoint(x: panelFrame.minX, y: panelFrame.maxY)
+        let size = saved?.size ?? CGSize(width: PanelGeometry.maxWidth, height: PanelGeometry.height)
+        let screen = NSScreen.screens.first { $0.frame.insetBy(dx: -1, dy: -1).contains(topLeft) } ?? panel.screen ?? NSScreen.main
+        guard let visible = screen?.visibleFrame else { return panel.frame }
+        return windowFrame(around: PanelGeometry.outFrame(size: size, topLeft: topLeft, scale: UIScale.factor,
+                                                          in: visible, sideSpace: sideSpace))
+    }
+
+    /// Its spot, and its size at Small text so it follows the text size.
+    private func rememberOutFrame() {
+        let frame = panelFrame, scale = UIScale.factor
+        PanelLayoutMemory.outFrame = (CGPoint(x: frame.minX, y: frame.maxY),
+                                      CGSize(width: frame.width / scale, height: frame.height / scale))
+    }
+
     /// The panel itself, without the room for the pill.
     private var panelFrame: CGRect {
         panel.frame.insetBy(dx: sideSpace, dy: 0)
@@ -130,16 +165,46 @@ final class PanelController: NSObject {
     }
 
     var stateDescription: String {
-        "open: \(isOpen), visible: \(isOpen && panel.isVisible), on screen: \(isShowing), pinned: \(isPinned)"
+        "open: \(isOpen), visible: \(isOpen && panel.isVisible), on screen: \(isShowing), pinned: \(isPinned), out: \(isOut)"
+    }
+
+    /// Whether the shortcut or the menu would close it now, rather than open
+    /// it or bring it forward. Taken out, only once no other app's window is
+    /// over it.
+    var togglesClosed: Bool {
+        isOut ? isShowing && !isCovered : isShowing
+    }
+
+    /// Taken out: another app's window lies over part of it. (Window owners
+    /// and bounds don't need Screen Recording permission.)
+    private var isCovered: Bool {
+        guard let mainHeight = NSScreen.screens.first?.frame.maxY,
+              let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements],
+                                                     CGWindowID(panel.windowNumber)) as? [[String: Any]]
+        else { return false }
+        let frame = panel.frame
+        let ours = CGRect(x: frame.minX, y: mainHeight - frame.maxY, width: frame.width, height: frame.height)
+        let me = NSRunningApplication.current.processIdentifier
+        return above.contains { info in
+            guard info[kCGWindowLayer as String] as? Int == panel.level.rawValue,
+                  info[kCGWindowOwnerPID as String] as? pid_t != me,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let boundsInfo = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: boundsInfo)
+            else { return false }
+            return bounds.intersects(ours)
+        }
     }
 
     func toggle(reason: String) {
-        isShowing ? close(reason: reason) : open(reason: reason)
+        togglesClosed ? close(reason: reason) : open(reason: reason)
     }
 
     /// Opens on `screen` (default: the one under the pointer). If already open
-    /// on another screen, moves there.
+    /// on another screen, moves there. Taken out, it opens where it was left,
+    /// or comes to the front if it's open.
     func open(on screen: NSScreen? = nil, reason: String) {
+        if isOut { return openOut(reason: reason) }
         guard let screen = screen ?? NSScreen.underPointer ?? NSScreen.main else { return }
         // Already open there: nothing to do (comparing frames would restart the
         // slide-in whenever they differ by a fraction of a point).
@@ -167,6 +232,35 @@ final class PanelController: NSObject {
         Log.info("Panel opened on \(screen.localizedName) (\(reason))")
     }
 
+    private func openOut(reason: String) {
+        if isOpen {
+            panel.orderFrontRegardless()
+            panel.makeKey()
+            Log.info("Panel brought to the front (\(reason))")
+            return
+        }
+        panel.setFrame(outWindowFrame(), display: false)
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        panel.makeKey()
+        panel.makeFirstResponder(stash.grid)
+        notes.willShow()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.18
+            panel.animator().alphaValue = 1
+        }
+        isOpen = true
+        Log.info("Panel opened as a window (\(reason))")
+    }
+
+    /// Open as a window if it was one when Seashell quit.
+    func restore() {
+        guard PanelLayoutMemory.isOut, PanelLayoutMemory.outFrame != nil else { return }
+        isOut = true
+        applyMode()
+        open(reason: "a window when Seashell quit")
+    }
+
     /// Opens on the shelf called `name`, e.g. chosen in the menu bar menu.
     func open(shelfNamed name: String, reason: String) {
         open(reason: reason)
@@ -192,9 +286,11 @@ final class PanelController: NSObject {
         stopWatchingClicks()
         stash.willHide()
         notes.willHide()
+        if isOut { rememberOutFrame() }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.15
-            panel.animator().setFrame(PanelGeometry.hiddenFrame(for: panel.frame), display: true)
+            // A window fades where it is; the panel slides back under the menu bar.
+            if !isOut { panel.animator().setFrame(PanelGeometry.hiddenFrame(for: panel.frame), display: true) }
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             MainActor.assumeIsolated { self?.finishClosing() }
@@ -222,10 +318,10 @@ final class PanelController: NSObject {
         guard isOpen, !panelFrame.contains(point) else { return }  // onto the panel's own tabs
         let target = Self.app(at: point)
         let name = target?.localizedName ?? "another app"
-        if isPinned {
+        if isPinned || isOut {
             // Ordering out and straight back in keeps it on screen without focus.
             panel.orderOut(nil)
-            panel.orderFront(nil)
+            panel.orderFrontRegardless()
         } else {
             close(reason: "dropped into \(name)")
         }
@@ -257,6 +353,75 @@ final class PanelController: NSObject {
         // Reopened while the close animation ran: leave it up.
         guard !isOpen else { return }
         panel.orderOut(nil)
+        // A window closed goes back under the menu bar for next time.
+        if isOut {
+            isOut = false
+            applyMode()
+        }
+    }
+
+    // MARK: Taking it out
+
+    @objc private func toggleOut() {
+        isOut ? putBack() : takeOut()
+    }
+
+    /// Becomes a window a little below where it was, at the same size.
+    private func takeOut() {
+        guard isOpen, !isOut, let screen = panel.screen else { return }
+        stash.closePreview()
+        let scale = UIScale.factor, frame = panelFrame
+        let out = PanelGeometry.outFrame(size: CGSize(width: frame.width / scale, height: frame.height / scale),
+                                         topLeft: CGPoint(x: frame.minX, y: frame.maxY - PanelGeometry.takenOutDrop),
+                                         scale: scale, in: screen.visibleFrame, sideSpace: sideSpace)
+        isOut = true
+        openDisplay = nil
+        stopWatchingClicks()
+        applyMode()
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.18
+            panel.animator().setFrame(windowFrame(around: out), display: true)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated { self?.rememberOutFrame() }
+        })
+        Log.info("Panel taken out as a window")
+    }
+
+    /// Back under the menu bar of the screen it's on, still open.
+    private func putBack() {
+        guard isOut, let screen = panel.screen ?? NSScreen.main else { return }
+        stash.closePreview()
+        rememberOutFrame()
+        isOut = false
+        applyMode()
+        openDisplay = screen.displayID
+        if isOpen { watchForClicksOutside() }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.18
+            panel.animator().setFrame(windowFrame(on: screen), display: true)
+        }
+        Log.info("Panel put back under the menu bar on \(screen.localizedName)")
+    }
+
+    /// Level, moving and the buttons for under the menu bar or taken out.
+    private func applyMode() {
+        // Floating first: setting it resets the level to .floating.
+        if isOut {
+            panel.isFloatingPanel = isOnTop
+            panel.level = isOnTop ? .floating : .normal
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        } else {
+            panel.isFloatingPanel = true
+            panel.level = Self.level
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        }
+        panel.isMovableByWindowBackground = isOut
+        topHandle.isHidden = !isOut
+        updateButtons()
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        if isOut, isOpen { rememberOutFrame() }
     }
 
     /// Global monitors only see clicks in other apps, which is exactly "outside".
@@ -270,7 +435,7 @@ final class PanelController: NSObject {
     }
 
     private func handleOutside(_ event: NSEvent) {
-        if isPinned {
+        if isPinned || isOut {
             changeCountAtPressOutside = nil
             return
         }
@@ -299,13 +464,20 @@ final class PanelController: NSObject {
 
     /// Invisible strips: the bottom edge sets the height, the side edges the
     /// width (staying centered), and the gap between the cards the split.
+    /// Taken out, each edge moves only itself, and the top one works too.
     private func addDragHandles(to background: NSView) {
         let bottom = DragHandle(.vertical)
         let left = DragHandle(.horizontal)
         let right = DragHandle(.horizontal)
         let split = DragHandle(.horizontal)
-        for handle in [bottom, left, right, split] { background.addSubview(handle) }
+        let top = topHandle
+        top.isHidden = true
+        for handle in [bottom, left, right, top, split] { background.addSubview(handle) }
         NSLayoutConstraint.activate([
+            top.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 16),
+            top.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
+            top.topAnchor.constraint(equalTo: background.topAnchor),
+            top.heightAnchor.constraint(equalToConstant: 5),
             bottom.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 16),
             bottom.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
             bottom.bottomAnchor.constraint(equalTo: background.bottomAnchor),
@@ -323,20 +495,36 @@ final class PanelController: NSObject {
             split.topAnchor.constraint(equalTo: stashCard.topAnchor),
             split.bottomAnchor.constraint(equalTo: stashCard.bottomAnchor),
         ])
-        bottom.onDrag = { [weak self] _, dy in self?.resize(by: CGSize(width: 0, height: dy)) }
-        left.onDrag = { [weak self] dx, _ in self?.resize(by: CGSize(width: -2 * dx, height: 0)) }
-        right.onDrag = { [weak self] dx, _ in self?.resize(by: CGSize(width: 2 * dx, height: 0)) }
-        for handle in [bottom, left, right] {
-            handle.onEnd = { [weak self] in self?.rememberSize() }
+        bottom.onDrag = { [weak self] _, dy in self?.drag(.bottom, by: dy) }
+        left.onDrag = { [weak self] dx, _ in self?.drag(.left, by: dx) }
+        right.onDrag = { [weak self] dx, _ in self?.drag(.right, by: dx) }
+        top.onDrag = { [weak self] _, dy in self?.drag(.top, by: dy) }
+        for handle in [bottom, left, right, top] {
+            handle.onEnd = { [weak self] in
+                guard let self else { return }
+                isOut ? rememberOutFrame() : rememberSize()
+            }
         }
         split.onDrag = { [weak self] dx, _ in self?.moveSplit(by: dx) }
         split.onEnd = { [weak self] in self?.rememberSplit() }
     }
 
-    private func resize(by delta: CGSize) {
+    private func drag(_ edge: PanelGeometry.Edge, by delta: CGFloat) {
         guard let screen = panel.screen else { return }
         stash.closePreview()
-        let resized = PanelGeometry.resized(panelFrame, by: delta, scale: UIScale.factor, in: screen.visibleFrame, sideSpace: sideSpace)
+        let resized: CGRect
+        if isOut {
+            resized = PanelGeometry.resizedOut(panelFrame, edge: edge, by: delta, scale: UIScale.factor,
+                                               in: screen.visibleFrame, sideSpace: sideSpace)
+        } else {
+            let change = switch edge {
+            case .left: CGSize(width: -2 * delta, height: 0)
+            case .right: CGSize(width: 2 * delta, height: 0)
+            case .bottom: CGSize(width: 0, height: delta)
+            case .top: CGSize.zero
+            }
+            resized = PanelGeometry.resized(panelFrame, by: change, scale: UIScale.factor, in: screen.visibleFrame, sideSpace: sideSpace)
+        }
         panel.setFrame(windowFrame(around: resized), display: true)
     }
 
@@ -382,20 +570,39 @@ final class PanelController: NSObject {
         openSettings?()
     }
 
+    /// Under the menu bar: stay open when clicking elsewhere. Taken out:
+    /// stay above every other window.
     @objc private func togglePin() {
-        isPinned.toggle()
-        Log.info(isPinned ? "Panel pinned: clicking elsewhere won’t close it" : "Panel unpinned")
+        if isOut {
+            isOnTop.toggle()
+            applyMode()
+            if isOnTop { panel.orderFrontRegardless() }
+            Log.info(isOnTop ? "Panel window pinned: above other windows" : "Panel window unpinned: other windows can cover it")
+        } else {
+            isPinned.toggle()
+            Log.info(isPinned ? "Panel pinned: clicking elsewhere won’t close it" : "Panel unpinned")
+        }
     }
 
-    private func updateCloseButton() {
+    private func updateButtons() {
+        outButton.image = Self.symbol(isOut ? "pip.enter" : "pip.exit", isOut ? "Put Back" : "Take Out")
+        outButton.contentTintColor = .secondaryLabelColor
+        outButton.toolTip = isOut ? "Put back under the menu bar" : "Take out as a window you can move"
         closeButton.image = Self.symbol("xmark", "Close")
+        closeButton.toolTip = isOut ? "Close (opens under the menu bar next time)" : "Close (also when pinned)"
+        updatePinButton()
     }
 
     private func updatePinButton() {
-        pinButton.image = Self.symbol(isPinned ? "pin.fill" : "pin", isPinned ? "Unpin" : "Pin")
-        pinButton.contentTintColor = isPinned ? .controlAccentColor : .secondaryLabelColor
-        pinButton.toolTip = isPinned ? "Unpin: close when clicking elsewhere"
-                                     : "Pin: stay open when clicking elsewhere (Esc or pushing up still close it)"
+        let pinned = isOut ? isOnTop : isPinned
+        pinButton.image = Self.symbol(pinned ? "pin.fill" : "pin", pinned ? "Unpin" : "Pin")
+        pinButton.contentTintColor = pinned ? .controlAccentColor : .secondaryLabelColor
+        if isOut {
+            pinButton.toolTip = pinned ? "Unpin: let other windows cover it" : "Pin: stay above every other window"
+        } else {
+            pinButton.toolTip = pinned ? "Unpin: close when clicking elsewhere"
+                                       : "Pin: stay open when clicking elsewhere (Esc or pushing up still close it)"
+        }
     }
 
     /// A symbol sized with the text.
@@ -422,9 +629,11 @@ final class PanelController: NSObject {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        // Esc closes an open preview first, then the panel.
+        panel.delegate = self
+        // Esc closes an open preview first, then the panel. Not a window
+        // taken out, which you could otherwise lose mid-sentence.
         panel.onEscape = { [weak self] in
-            guard let self, !self.stash.closePreview() else { return }
+            guard let self, !self.stash.closePreview(), !self.isOut else { return }
             self.close(reason: "Esc")
         }
 
@@ -467,19 +676,18 @@ final class PanelController: NSObject {
     }
 
     /// The panel, with the app icon on its right edge like a seal, a fifth of
-    /// the way down (Settings), and pin and close in a small pill over the
-    /// bottom right corner, each about a third outside. They act on the whole panel, not on
+    /// the way down (Settings), and take out, pin and close in a small pill
+    /// over the bottom right corner, each about a third outside. They act on the whole panel, not on
     /// Notes. The window around them is see-through, and clicks there go to
     /// whatever is underneath.
     private func makeWindowContent(around background: NSView) -> NSView {
-        updateCloseButton()
-        updatePinButton()
+        updateButtons()
         pill.material = .popover
         pill.state = .active
         pill.wantsLayer = true
         pill.layer?.masksToBounds = true
         pill.layer?.cornerRadius = UIScale.pt(Self.pillWidth) / 2
-        let buttons = NSStackView(views: [pinButton, closeButton])
+        let buttons = NSStackView(views: [outButton, pinButton, closeButton])
         buttons.orientation = .vertical
         buttons.spacing = 4
         buttons.translatesAutoresizingMaskIntoConstraints = false
@@ -499,7 +707,9 @@ final class PanelController: NSObject {
             (iconButton.widthAnchor.constraint(equalToConstant: 0), Seal.size),
             (iconButton.heightAnchor.constraint(equalToConstant: 0), Seal.size),
             (pill.widthAnchor.constraint(equalToConstant: 0), Self.pillWidth),
-            (pill.heightAnchor.constraint(equalToConstant: 0), 2 * Self.pillButtonSize + 12),
+            (pill.heightAnchor.constraint(equalToConstant: 0), 3 * Self.pillButtonSize + 16),
+            (outButton.widthAnchor.constraint(equalToConstant: 0), Self.pillButtonSize),
+            (outButton.heightAnchor.constraint(equalToConstant: 0), Self.pillButtonSize),
             (pinButton.widthAnchor.constraint(equalToConstant: 0), Self.pillButtonSize),
             (pinButton.heightAnchor.constraint(equalToConstant: 0), Self.pillButtonSize),
             (closeButton.widthAnchor.constraint(equalToConstant: 0), Self.pillButtonSize),

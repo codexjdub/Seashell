@@ -124,3 +124,58 @@ struct PanelGeometryTests {
         #expect(!PanelGeometry.isInSpringLoadZone(CGPoint(x: 756, y: 900), screenFrame: screen))
     }
 }
+
+struct PanelTakenOutTests {
+    private let visible = CGRect(x: 0, y: 0, width: 1512, height: 949)
+
+    @Test func outFrameKeepsItsSpotAndScalesWithText() {
+        let frame = PanelGeometry.outFrame(size: CGSize(width: 800, height: 300), topLeft: CGPoint(x: 100, y: 900),
+                                           scale: 1.25, in: visible)
+        #expect(frame == CGRect(x: 100, y: 525, width: 1000, height: 375))
+    }
+
+    @Test func outFrameComesBackOnScreen() {
+        // Left where a display that's now gone used to be.
+        let frame = PanelGeometry.outFrame(size: CGSize(width: 800, height: 300), topLeft: CGPoint(x: 2400, y: -200),
+                                           scale: 1, in: visible, sideSpace: 16)
+        #expect(frame == CGRect(x: 1512 - 16 - 800, y: 0, width: 800, height: 300))
+    }
+
+    @Test func outFrameShrinksToFitTheScreen() {
+        let frame = PanelGeometry.outFrame(size: CGSize(width: 3000, height: 2000), topLeft: CGPoint(x: 0, y: 949),
+                                           scale: 1, in: visible, sideSpace: 16)
+        #expect(frame == CGRect(x: 16, y: 0, width: 1512 - 32, height: 949))
+    }
+
+    @Test func eachEdgeMovesOnlyItself() {
+        let frame = CGRect(x: 200, y: 300, width: 900, height: 320)
+        #expect(PanelGeometry.resizedOut(frame, edge: .left, by: -50, scale: 1, in: visible)
+                == CGRect(x: 150, y: 300, width: 950, height: 320))
+        #expect(PanelGeometry.resizedOut(frame, edge: .right, by: 50, scale: 1, in: visible)
+                == CGRect(x: 200, y: 300, width: 950, height: 320))
+        // Dragging the top edge up (y grows downward) makes it taller upward.
+        #expect(PanelGeometry.resizedOut(frame, edge: .top, by: -40, scale: 1, in: visible)
+                == CGRect(x: 200, y: 300, width: 900, height: 360))
+        #expect(PanelGeometry.resizedOut(frame, edge: .bottom, by: 40, scale: 1, in: visible)
+                == CGRect(x: 200, y: 260, width: 900, height: 360))
+    }
+
+    @Test func resizingStopsAtTheMinimumAndTheScreen() {
+        let frame = CGRect(x: 200, y: 300, width: 900, height: 320)
+        let narrow = PanelGeometry.resizedOut(frame, edge: .left, by: 800, scale: 1, in: visible)
+        #expect(narrow.maxX == frame.maxX && narrow.width == PanelGeometry.minimumSize.width)
+        let short = PanelGeometry.resizedOut(frame, edge: .top, by: 500, scale: 1, in: visible)
+        #expect(short.minY == frame.minY && short.height == PanelGeometry.minimumSize.height)
+        let wide = PanelGeometry.resizedOut(frame, edge: .right, by: 2000, scale: 1, in: visible, sideSpace: 16)
+        #expect(wide.maxX == visible.maxX - 16)
+        let tall = PanelGeometry.resizedOut(frame, edge: .bottom, by: 2000, scale: 1, in: visible)
+        #expect(tall.minY == 0)
+    }
+
+    @Test func partlyOffScreenItCanStillShrink() {
+        // Dragged partway off the right side: the right edge can come in, not go further out.
+        let frame = CGRect(x: 1000, y: 300, width: 900, height: 320)
+        #expect(PanelGeometry.resizedOut(frame, edge: .right, by: -100, scale: 1, in: visible).maxX == 1800)
+        #expect(PanelGeometry.resizedOut(frame, edge: .right, by: 100, scale: 1, in: visible).maxX == 1900)
+    }
+}

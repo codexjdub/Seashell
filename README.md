@@ -38,6 +38,8 @@ After that it opens normally. Its icon appears in the menu bar, and a welcome wi
 
 It closes on a click elsewhere, Esc, pushing up, or the same shortcut. The pin keeps it open.
 
+**Take it out as a window.** The top button beside the panel turns it into an ordinary window: drag any empty spot to move it, and any edge to resize it. Other windows can cover it; pulling down, the shortcut or Open Seashell in the menu bring it back to the front, and the shortcut again closes it. The pin keeps it above every other window. The same button puts it back under the menu bar; closing it does too, for next time. If it's out when Seashell quits, it comes back where it was.
+
 ## Getting things in
 
 - **Drag onto the panel**, or onto a shelf's tab.

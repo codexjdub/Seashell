@@ -59,8 +59,9 @@ final class DragHandle: NSView {
     }
 }
 
-/// Where the panel's dragged sizes (per display, measured at Small text) and
-/// the Stash / Notes split are remembered on this Mac.
+/// Where the panel's dragged sizes (per display, measured at Small text), the
+/// Stash / Notes split and the window it becomes when taken out are
+/// remembered on this Mac.
 @MainActor
 enum PanelLayoutMemory {
     private static let sizesKey = "panelSizes"
@@ -76,6 +77,35 @@ enum PanelLayoutMemory {
         var sizes = UserDefaults.standard.dictionary(forKey: sizesKey) as? [String: [Double]] ?? [:]
         sizes[screen.localizedName] = [Double(size.width), Double(size.height)]
         UserDefaults.standard.set(sizes, forKey: sizesKey)
+    }
+
+    private static let outKey = "panelOut"
+    private static let outFrameKey = "panelOutFrame"
+    private static let outOnTopKey = "panelOutOnTop"
+
+    /// Taken out as a window, until it's closed or put back.
+    static var isOut: Bool {
+        get { UserDefaults.standard.bool(forKey: outKey) }
+        set { UserDefaults.standard.set(newValue, forKey: outKey) }
+    }
+
+    /// Taken out: its top left corner on screen, and its size measured at Small text.
+    static var outFrame: (topLeft: CGPoint, size: CGSize)? {
+        get {
+            guard let values = UserDefaults.standard.array(forKey: outFrameKey) as? [Double], values.count == 4 else { return nil }
+            return (CGPoint(x: values[0], y: values[1]), CGSize(width: values[2], height: values[3]))
+        }
+        set {
+            guard let newValue else { return UserDefaults.standard.removeObject(forKey: outFrameKey) }
+            UserDefaults.standard.set([newValue.topLeft.x, newValue.topLeft.y, newValue.size.width, newValue.size.height].map(Double.init),
+                                      forKey: outFrameKey)
+        }
+    }
+
+    /// Taken out and pinned: above every other window.
+    static var outOnTop: Bool {
+        get { UserDefaults.standard.bool(forKey: outOnTopKey) }
+        set { UserDefaults.standard.set(newValue, forKey: outOnTopKey) }
     }
 
     static var split: CGFloat {

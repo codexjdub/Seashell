@@ -47,6 +47,42 @@ public enum PanelGeometry {
         return CGRect(x: visibleFrame.midX - width / 2, y: frame.maxY - height, width: width, height: height)
     }
 
+    // MARK: Taken out as a window
+
+    public enum Edge: Sendable { case left, right, top, bottom }
+
+    /// How far below the menu bar the panel lands when taken out, so it's
+    /// plainly a window of its own.
+    public static let takenOutDrop: CGFloat = 48
+
+    /// The panel taken out as a window, at `size` (measured at Small text,
+    /// scaled by `scale`) with its top left corner at `topLeft`, moved and
+    /// shrunk as needed to be wholly on the screen.
+    public static func outFrame(size: CGSize, topLeft: CGPoint, scale: CGFloat, in visibleFrame: CGRect,
+                                sideSpace: CGFloat = 0) -> CGRect {
+        let width = min(max(size.width, minimumSize.width) * scale, visibleFrame.width - 2 * sideSpace)
+        let height = min(max(size.height, minimumSize.height) * scale, visibleFrame.height)
+        let x = min(max(topLeft.x, visibleFrame.minX + sideSpace), visibleFrame.maxX - sideSpace - width)
+        let top = min(max(topLeft.y, visibleFrame.minY + height), visibleFrame.maxY)
+        return CGRect(x: x, y: top - height, width: width, height: height)
+    }
+
+    /// The panel taken out as a window, after dragging `edge` by `delta`
+    /// points (y grows downward, like the pointer's movement). The opposite
+    /// edge stays put; kept between the minimum size and the screen.
+    public static func resizedOut(_ frame: CGRect, edge: Edge, by delta: CGFloat, scale: CGFloat,
+                                  in visibleFrame: CGRect, sideSpace: CGFloat = 0) -> CGRect {
+        let minimumWidth = minimumSize.width * scale, minimumHeight = minimumSize.height * scale
+        var (minX, maxX, minY, maxY) = (frame.minX, frame.maxX, frame.minY, frame.maxY)
+        switch edge {
+        case .left: minX = min(max(minX + delta, min(visibleFrame.minX + sideSpace, minX)), maxX - minimumWidth)
+        case .right: maxX = max(min(maxX + delta, max(visibleFrame.maxX - sideSpace, maxX)), minX + minimumWidth)
+        case .top: maxY = max(min(maxY - delta, max(visibleFrame.maxY, maxY)), minY + minimumHeight)
+        case .bottom: minY = min(max(minY - delta, min(visibleFrame.minY, minY)), maxY - minimumHeight)
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
     /// Stash's share after dragging the gap between the cards by `dx` points.
     public static func split(_ fraction: CGFloat, movedBy dx: CGFloat, across width: CGFloat) -> CGFloat {
         guard width > 0 else { return fraction }
