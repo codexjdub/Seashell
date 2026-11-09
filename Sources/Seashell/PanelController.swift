@@ -78,7 +78,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         button.toolTip = "Close (also when pinned)"
         return button
     }()
-    private lazy var pinButton: NSButton = PillButton(target: self, action: #selector(togglePin))
+    private lazy var pinButton = PillButton(target: self, action: #selector(togglePin))
     /// Takes it out as a window, or puts it back under the menu bar.
     private lazy var outButton: NSButton = PillButton(target: self, action: #selector(toggleOut))
     /// Only taken out: under the menu bar the top stays put.
@@ -416,8 +416,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private func applyMode() {
         // Floating first: setting it resets the level to .floating.
         if isOut {
-            panel.isFloatingPanel = isOnTop
-            panel.level = isOnTop ? .floating : .normal
+            panel.setFloating(isOnTop)
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         } else {
             panel.isFloatingPanel = true
@@ -606,11 +605,8 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private func updatePinButton() {
         let pinned = isOut ? isOnTop : isPinned
-        pinButton.image = Self.symbol(pinned ? "pin.fill" : "pin", pinned ? "Unpin" : "Pin")
-        pinButton.contentTintColor = pinned ? .controlAccentColor : .secondaryLabelColor
-        if isOut {
-            pinButton.toolTip = pinned ? "Unpin: let other windows cover it" : "Pin: stay above every other window"
-        } else {
+        pinButton.showPin(pinned, pointSize: 12, weight: .medium)
+        if !isOut {
             pinButton.toolTip = pinned ? "Unpin: close when clicking elsewhere"
                                        : "Pin: stay open when clicking elsewhere (Esc or pushing up still close it)"
         }

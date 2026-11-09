@@ -1,10 +1,11 @@
 import AppKit
 import SeashellCore
 
-/// Tear-off shelves: one shelf of Stash in its own small floating window, made
-/// by dragging the shelf's tab out of the panel. A window onto the shelf, not a
-/// copy: the same files, in iCloud and in the panel. They stay until closed and
-/// come back after a restart where they were.
+/// Tear-off shelves: one shelf of Stash in its own small window, made by
+/// dragging the shelf's tab out of the panel, floating above other windows
+/// until unpinned. A window onto the shelf, not a copy: the same files, in
+/// iCloud and in the panel. They stay until closed and come back after a
+/// restart where they were.
 @MainActor
 final class TearOffShelves {
     private static let key = "tearOffShelves"
@@ -46,7 +47,7 @@ final class TearOffShelves {
         Log.info("Tear-off shelf: \(old) is now \(new)")
     }
 
-    /// The ones open when Seashell quit, where they were and at their size.
+    /// The ones open when Seashell quit, where they were, at their size and pinned or not.
     func restore() {
         guard let saved = UserDefaults.standard.array(forKey: Self.key) as? [[String: Any]] else { return }
         for entry in saved {
@@ -54,14 +55,17 @@ final class TearOffShelves {
                   store.shelves.contains(where: { $0.name == name }) else { continue }
             let columns = entry["columns"] as? Int ?? TearOffShelf.defaultColumns
             let rows = entry["rows"] as? Int ?? TearOffShelf.defaultRows
-            make(name, columns: max(columns, 1), rows: max(rows, 1)).show(topLeft: NSPoint(x: x, y: y))
+            make(name, columns: max(columns, 1), rows: max(rows, 1), pinned: entry["pinned"] as? Bool ?? true)
+                .show(topLeft: NSPoint(x: x, y: y))
             Log.info("Tear-off shelf: \(name) restored")
         }
     }
 
-    private func make(_ name: String, columns: Int = TearOffShelf.defaultColumns, rows: Int = TearOffShelf.defaultRows) -> TearOffShelf {
-        let shelf = TearOffShelf(shelfName: name, columns: columns, rows: rows, store: store, mover: mover, dropper: dropper)
-        shelf.onFrameChange = { [weak self] in self?.save() }
+    private func make(_ name: String, columns: Int = TearOffShelf.defaultColumns, rows: Int = TearOffShelf.defaultRows,
+                      pinned: Bool = true) -> TearOffShelf {
+        let shelf = TearOffShelf(shelfName: name, columns: columns, rows: rows, pinned: pinned,
+                                 store: store, mover: mover, dropper: dropper)
+        shelf.onStateChange = { [weak self] in self?.save() }
         shelf.onClose = { [weak self, weak shelf] in
             guard let self, let shelf else { return }
             self.shelves[shelf.shelfName] = nil
@@ -79,17 +83,17 @@ final class TearOffShelves {
         for (name, shelf) in shelves where !names.contains(name) { shelf.close() }
     }
 
-    /// Names, top left corners (in screen coordinates) and sizes in tiles.
+    /// Names, top left corners (in screen coordinates), sizes in tiles and pins.
     private func save() {
         let entries: [[String: Any]] = shelves.values.map { shelf in
             ["name": shelf.shelfName, "x": Double(shelf.frame.minX), "y": Double(shelf.frame.maxY),
-             "columns": shelf.columns, "rows": shelf.rows]
+             "columns": shelf.columns, "rows": shelf.rows, "pinned": shelf.isPinned]
         }
         UserDefaults.standard.set(entries, forKey: Self.key)
     }
 }
 
-/// One tear-off shelf: a small floating window with the shelf's name, a close
+/// One tear-off shelf: a small window with the shelf's name, a pin, a close
 /// button and its items. It does what a shelf in the panel does: drop to stash,
 /// drag out for a copy, double-click or ⌘O to open, Space to preview, ⌘⌫ and
 /// the right-click menu. Its edges and corners resize it a column or row of
@@ -100,7 +104,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     static let defaultRows = 2
     private static let padding: CGFloat = 10
     private static let spacing: CGFloat = 6
-    /// The shelf's name and its close button, along the top.
+    /// The shelf's name, its pin and its close button, along the top.
     private static var titleBarHeight: CGFloat { UIScale.pt(26) }
 
     private(set) var shelfName: String
@@ -109,8 +113,15 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     private(set) var rows: Int
     /// What's shown: the same, or as much as fits on a smaller screen.
     private var shown: (columns: Int, rows: Int)
-    /// Moved or resized.
-    var onFrameChange: (() -> Void)?
+    /// Above every other window; unpinned, other windows can cover it.
+    private(set) var isPinned: Bool {
+        didSet {
+            window.setFloating(isPinned)
+            pinButton.showPin(isPinned, pointSize: 10)
+        }
+    }
+    /// Moved, resized, pinned or unpinned: what's kept for next time changed.
+    var onStateChange: (() -> Void)?
     var onClose: (() -> Void)?
     var onDraggedOut: ((NSPoint) -> Void)?
     var onSettings: (() -> Void)?
@@ -126,19 +137,23 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     private let layout = NSCollectionViewFlowLayout()
     private let title = NSTextField(labelWithString: "")
     private lazy var closeButton = PillButton(target: self, action: #selector(closeClicked))
+    private lazy var pinButton = PillButton(target: self, action: #selector(togglePin))
     private let preview = PreviewWindow()
     private var headerHeight: NSLayoutConstraint?
-    private var closeSize: [NSLayoutConstraint] = []
+    /// The pin's and the close button's.
+    private var buttonSizes: [NSLayoutConstraint] = []
     private lazy var window = makeWindow()
     private var isClosing = false
 
     var frame: NSRect { window.frame }
 
-    init(shelfName: String, columns: Int, rows: Int, store: StashStore, mover: FileMover, dropper: StashDropper) {
+    init(shelfName: String, columns: Int, rows: Int, pinned: Bool,
+         store: StashStore, mover: FileMover, dropper: StashDropper) {
         self.shelfName = shelfName
         self.columns = columns
         self.rows = rows
         shown = (columns, rows)
+        isPinned = pinned
         self.store = store
         self.mover = mover
         self.dropper = dropper
@@ -205,9 +220,10 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         _ = TextSizeSetting.shared.size
         title.font = UIScale.font(13, weight: .semibold)
         headerHeight?.constant = Self.titleBarHeight
-        closeSize.forEach { $0.constant = UIScale.pt(20) }
+        buttonSizes.forEach { $0.constant = UIScale.pt(20) }
         closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: UIScale.pt(10), weight: .semibold))
+        pinButton.showPin(isPinned, pointSize: 10)
         layout.itemSize = StashItemCell.tileSize
         layout.invalidateLayout()
         grid.reloadData()
@@ -260,12 +276,19 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         close()
     }
 
+    @objc private func togglePin() {
+        isPinned.toggle()
+        if isPinned { window.orderFrontRegardless() }
+        onStateChange?()
+        note(isPinned ? "pinned: above other windows" : "unpinned: other windows can cover it")
+    }
+
     @objc private func sealClicked() {
         onSettings?()
     }
 
     func windowDidMove(_ notification: Notification) {
-        onFrameChange?()
+        onStateChange?()
     }
 
     // MARK: Resizing
@@ -365,7 +388,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     private func endResize() {
         guard resizeStart != nil else { return }
         resizeStart = nil
-        onFrameChange?()
+        onStateChange?()
         note("resized to \(columns) × \(rows) tiles")
     }
 
@@ -511,8 +534,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     private func makeWindow() -> NSPanel {
         let window = TearOffWindow(contentRect: NSRect(origin: .zero, size: windowSize(columns: shown.columns, rows: shown.rows)),
                                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        window.level = .floating
-        window.isFloatingPanel = true
+        window.setFloating(isPinned)
         window.hidesOnDeactivate = false
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isOpaque = false
@@ -564,7 +586,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         closeButton.contentTintColor = .secondaryLabelColor
         closeButton.toolTip = "Close (the shelf stays in Stash)"
 
-        for view in [title, closeButton, scroll] {
+        for view in [title, pinButton, closeButton, scroll] {
             view.translatesAutoresizingMaskIntoConstraints = false
             background.addSubview(view)
         }
@@ -572,13 +594,17 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         let p = Self.padding
         let header = title.heightAnchor.constraint(equalToConstant: Self.titleBarHeight)
         headerHeight = header
-        closeSize = [closeButton.widthAnchor.constraint(equalToConstant: UIScale.pt(20)),
-                     closeButton.heightAnchor.constraint(equalToConstant: UIScale.pt(20))]
-        NSLayoutConstraint.activate(closeSize + [
+        buttonSizes = [pinButton, closeButton].flatMap { button in
+            [button.widthAnchor.constraint(equalToConstant: UIScale.pt(20)),
+             button.heightAnchor.constraint(equalToConstant: UIScale.pt(20))]
+        }
+        NSLayoutConstraint.activate(buttonSizes + [
             title.topAnchor.constraint(equalTo: background.topAnchor, constant: p),
             title.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: p + 4),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -8),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: pinButton.leadingAnchor, constant: -8),
             header,
+            pinButton.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+            pinButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -4),
             closeButton.centerYAnchor.constraint(equalTo: title.centerYAnchor),
             closeButton.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -p),
             scroll.topAnchor.constraint(equalTo: title.bottomAnchor),
@@ -624,6 +650,11 @@ final class TearOffWindow: NSPanel {
 
     override func cancelOperation(_ sender: Any?) {
         onEscape?()
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        comeForwardIfClicked(event)
+        super.sendEvent(event)
     }
 
     /// No menu bar of its own: ⌘C, ⌘V, ⌘A and ⌘Z go to the grid by hand, and

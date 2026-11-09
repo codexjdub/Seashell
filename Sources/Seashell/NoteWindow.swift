@@ -2,10 +2,10 @@ import AppKit
 import SeashellCore
 
 /// Notes in their own windows, opened from a note's right-click menu ("Open in
-/// Its Own Window"). Like a torn-off shelf: a small window floating above other
-/// windows on every Space, until closed; open ones come back after a restart
-/// where they were. A note in a window is edited only there: choosing it in the
-/// panel's list brings its window forward.
+/// Its Own Window"). Like a torn-off shelf: a small window on every Space,
+/// floating above other windows until unpinned, and open until closed; open
+/// ones come back after a restart where they were. A note in a window is edited
+/// only there: choosing it in the panel's list brings its window forward.
 @MainActor
 final class NoteWindows {
     private static let key = "noteWindows"
@@ -58,7 +58,7 @@ final class NoteWindows {
         windows[note.url.lastPathComponent]?.close(trashingIfEmpty: false) ?? true
     }
 
-    /// The ones open when Seashell quit, where they were.
+    /// The ones open when Seashell quit, where they were and pinned or not.
     func restore() {
         guard let saved = UserDefaults.standard.array(forKey: Self.key) as? [[String: Any]] else { return }
         for entry in saved {
@@ -67,7 +67,8 @@ final class NoteWindows {
                   let x = entry["x"] as? Double, let y = entry["y"] as? Double,
                   let width = entry["width"] as? Double, let height = entry["height"] as? Double else { continue }
             do {
-                try make(note).show(frame: NSRect(x: x, y: y, width: width, height: height))
+                try make(note, pinned: entry["pinned"] as? Bool ?? true)
+                    .show(frame: NSRect(x: x, y: y, width: width, height: height))
                 Log.info("Note window: \(note.title) restored")
             } catch {
                 Log.error("Note window: \(note.title) not restored, it can’t be read: \(error.localizedDescription)")
@@ -83,9 +84,9 @@ final class NoteWindows {
     }
 
     /// Throws if the note can't be read.
-    private func make(_ note: Note) throws -> NoteWindow {
-        let window = try NoteWindow(note: note, store: store)
-        window.onMove = { [weak self] in self?.save() }
+    private func make(_ note: Note, pinned: Bool = true) throws -> NoteWindow {
+        let window = try NoteWindow(note: note, store: store, pinned: pinned)
+        window.onStateChange = { [weak self] in self?.save() }
         window.onRenamed = { [weak self, weak window] old in
             guard let self, let window else { return }
             self.windows[old] = nil
@@ -104,12 +105,12 @@ final class NoteWindows {
         return window
     }
 
-    /// Names and frames, in screen coordinates.
+    /// Names, frames (in screen coordinates) and pins.
     private func save() {
         let entries: [[String: Any]] = windows.values.map { window in
             let frame = window.frame
             return ["name": window.name, "x": Double(frame.minX), "y": Double(frame.minY),
-                    "width": Double(frame.width), "height": Double(frame.height)]
+                    "width": Double(frame.width), "height": Double(frame.height), "pinned": window.isPinned]
         }
         UserDefaults.standard.set(entries, forKey: Self.key)
     }
@@ -124,12 +125,19 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     /// The note's file name, which NoteWindows knows the window by.
     private(set) var name: String
     var frame: NSRect { window.frame }
+    /// Above every other window; unpinned, other windows can cover it.
+    private(set) var isPinned: Bool {
+        didSet {
+            window.setFloating(isPinned)
+            pinButton.showPin(isPinned, pointSize: 9)
+        }
+    }
 
     /// The note was renamed (to its first line, or saved as a separate copy): its old file name.
     var onRenamed: ((String) -> Void)?
     var onClose: (() -> Void)?
-    /// Moved or resized.
-    var onMove: (() -> Void)?
+    /// Moved, resized, pinned or unpinned: what's kept for next time changed.
+    var onStateChange: (() -> Void)?
 
     private static let size = NSSize(width: 280, height: 260)
     private static let titleBarHeight: CGFloat = 28
@@ -137,15 +145,18 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private let store: NotesStore
     private let editor: NoteEditor
     private let title = NSTextField(labelWithString: "")
+    private lazy var pinButton = PillButton(target: self, action: #selector(togglePin))
+    private var pinSize: [NSLayoutConstraint] = []
     private var isClosing = false
     private lazy var window = makeWindow()
 
     /// Throws if the note can't be read: shown blank, closing the window would
     /// send it to the Trash.
-    init(note: Note, store: NotesStore) throws {
+    init(note: Note, store: NotesStore, pinned: Bool) throws {
         self.store = store
         editor = NoteEditor(store: store)
         name = note.url.lastPathComponent
+        isPinned = pinned
         super.init()
         try editor.load(note)
         title.stringValue = note.title
@@ -279,17 +290,26 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     func windowDidMove(_ notification: Notification) {
-        onMove?()
+        onStateChange?()
     }
 
     func windowDidResize(_ notification: Notification) {
-        onMove?()
+        onStateChange?()
+    }
+
+    @objc private func togglePin() {
+        isPinned.toggle()
+        if isPinned { window.orderFrontRegardless() }
+        onStateChange?()
+        Log.info("Note window: \(name) \(isPinned ? "pinned: above other windows" : "unpinned: other windows can cover it")")
     }
 
     private func applyTextSize() {
         _ = TextSizeSetting.shared.size
         title.font = UIScale.font(12, weight: .semibold)
         editor.textView.font = UIScale.font(13)
+        pinSize.forEach { $0.constant = UIScale.pt(16) }
+        pinButton.showPin(isPinned, pointSize: 9)
     }
 
     private func makeWindow() -> NSPanel {
@@ -300,9 +320,7 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         window.titleVisibility = .hidden
         window.standardWindowButton(.miniaturizeButton)?.isHidden = true
         window.standardWindowButton(.zoomButton)?.isHidden = true
-        // isFloatingPanel resets the level, so it goes first.
-        window.isFloatingPanel = true
-        window.level = .floating
+        window.setFloating(isPinned)
         window.hidesOnDeactivate = false
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isReleasedWhenClosed = false
@@ -320,15 +338,19 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         title.lineBreakMode = .byTruncatingTail
         title.alignment = .center
 
-        for view in [title, scroll] {
+        for view in [title, pinButton, scroll] {
             view.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(view)
         }
-        NSLayoutConstraint.activate([
-            // In the title bar, clear of the close button.
+        pinSize = [pinButton.widthAnchor.constraint(equalToConstant: UIScale.pt(16)),
+                   pinButton.heightAnchor.constraint(equalToConstant: UIScale.pt(16))]
+        NSLayoutConstraint.activate(pinSize + [
+            // In the title bar, clear of the close button and the pin.
             title.centerYAnchor.constraint(equalTo: card.topAnchor, constant: Self.titleBarHeight / 2),
             title.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 44),
             title.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -44),
+            pinButton.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+            pinButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
             scroll.topAnchor.constraint(equalTo: card.topAnchor, constant: Self.titleBarHeight),
             scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 6),
             scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -4),
@@ -357,6 +379,11 @@ private final class NoteWindowPanel: NSPanel {
 
     /// Esc does nothing here (the panel uses it to close).
     override func cancelOperation(_ sender: Any?) {}
+
+    override func sendEvent(_ event: NSEvent) {
+        comeForwardIfClicked(event)
+        super.sendEvent(event)
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
