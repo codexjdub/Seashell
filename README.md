@@ -27,7 +27,7 @@ After that it opens normally. Its icon appears in the menu bar, and a welcome wi
 - **Text, links and pictures become files.** Text is saved as a `.txt` named by its first few words, a link as a `.webloc`, and picture data as a `.png`. Text and links drag back out as their words or address, so they drop straight into text fields and browsers.
 - **Notes.** Plain-text notes next to your shelves, each saved as a Markdown file. The first line is the title. Pin the ones you use most to the top of the list, and keep to-do lists in them.
 - **Grab shelf.** Hold ⌥ and shake the pointer to see your 8 newest items, ready to drag out.
-- **Tear-off shelves.** Drag a shelf's tab out of the panel to keep that shelf in its own small floating window. Drag its edges or corners to make it bigger or smaller, a column or row of tiles at a time. Click its pin to let other windows cover it; clicking it brings it back to the front.
+- **Tear-off shelves.** Drag a shelf's tab out of the panel to keep that shelf in its own small floating window. Drag its edges or corners to make it bigger or smaller, a column or row of tiles at a time. Click its pin to make it an ordinary window: other windows can cover it, and it stays on one desktop instead of showing on all of them. Clicking it brings it back to the front.
 
 ## Opening it
 
@@ -38,7 +38,7 @@ After that it opens normally. Its icon appears in the menu bar, and a welcome wi
 
 It closes on a click elsewhere, Esc, pushing up, or the same shortcut. The pin keeps it open.
 
-**Take it out as a window.** The top button beside the panel turns it into an ordinary window: drag an empty spot around the shelves and notes (beside the tabs, say) to move it, and any edge to resize it. Dragging across empty space among your items still selects them. Other windows can cover it; pulling down, the shortcut or Open Seashell in the menu bring it back to the front, and the shortcut again closes it. The pin keeps it above every other window. The same button puts it back under the menu bar; closing it does too, for next time. If it's out when Seashell quits, it comes back where it was.
+**Take it out as a window.** The top button beside the panel turns it into an ordinary window: drag an empty spot around the shelves and notes (beside the tabs, say) to move it, and any edge to resize it. Dragging across empty space among your items still selects them. Other windows can cover it, and it stays on the desktop where you put it; pulling down, the shortcut or Open Seashell in the menu bring it back to the front, on the desktop you're on, and the shortcut again closes it. The pin keeps it above every other window, on every desktop. The same button puts it back under the menu bar; closing it does too, for next time. If it's out when Seashell quits, it comes back where it was.
 
 ## Getting things in
 
@@ -70,7 +70,7 @@ Seashell never deletes anything permanently: removed items go to the Trash.
 - **Pin a note** to the top of the list: right-click it and choose Pin.
 - **To-dos.** Start a line with `- [ ]` and click the box to tick it. Return starts the next to-do, and Return on an empty one ends the list. ⇧⌘L turns lines into to-dos and back. The file stays plain Markdown (`- [x]` when done).
 - **Lists.** Return after `- item` or `1. item` starts the next one. Tab and ⇧Tab move list lines in and out.
-- **A note in its own window.** Right-click a note and choose Open in Its Own Window: it floats above other windows, like a sticky note, until you close it. Click its pin to let other windows cover it; clicking it, or choosing the note in the panel, brings it back to the front.
+- **A note in its own window.** Right-click a note and choose Open in Its Own Window: it floats above other windows, like a sticky note, until you close it. Click its pin to make it an ordinary window: other windows can cover it, and it stays on one desktop instead of showing on all of them. Clicking it, or choosing the note in the panel, brings it back to the front, on the desktop you're on.
 - **More on right-click:** Open With another app, Show in Finder, Copy, Duplicate.
 - **A cat for company.** Turn on "Show a cat by your notes" in Settings and a grey cat lies on the Notes header. Its eyes follow your pointer and your typing. It hops into a little box when you make a note, pats a ticked to-do (and purrs when they're all done), sits up proud when you pin a note, swats one you move to the Trash and listens while Seashell reads aloud. On the shelves, it nods at what you drop in, waves at what you drag out, watches a file you drag over the panel and pounces as it passes, and puffs up when a big batch arrives. Click it to pet it, and keep petting for some kneading. Left alone, it grooms or plays with a pencil, then rests its chin on its paws and dozes off with its tail tucked round, waking with a yawn and a stretch. It wears a Santa hat in December and keeps a pumpkin in October. With Reduce Motion on it keeps its faces but stays still.
 

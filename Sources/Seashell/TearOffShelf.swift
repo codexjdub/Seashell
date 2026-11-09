@@ -169,7 +169,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
 
     func show(topLeft point: NSPoint) {
         place(topLeft: point)
-        window.orderFrontRegardless()
+        window.comeForward()
     }
 
     /// Puts the top left corner at `point`, at the size you chose or as much
@@ -536,7 +536,6 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
                                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.setFloating(isPinned)
         window.hidesOnDeactivate = false
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true

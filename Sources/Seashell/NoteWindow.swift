@@ -189,7 +189,7 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     func bringForward() {
-        window.orderFrontRegardless()
+        window.comeForward()
         window.makeKey()
         window.makeFirstResponder(editor.textView)
     }
@@ -322,7 +322,6 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         window.standardWindowButton(.zoomButton)?.isHidden = true
         window.setFloating(isPinned)
         window.hidesOnDeactivate = false
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 180, height: 120)
         window.delegate = self

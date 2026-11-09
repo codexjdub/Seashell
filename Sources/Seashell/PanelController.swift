@@ -245,7 +245,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// typing in another app.
     private func openOut(reason: String, takesKeyboard: Bool = true) {
         if isOpen {
-            panel.orderFrontRegardless()
+            panel.comeForward()
             panel.makeKey()
             Log.info("Panel brought to the front (\(reason))")
             return
@@ -417,7 +417,6 @@ final class PanelController: NSObject, NSWindowDelegate {
         // Floating first: setting it resets the level to .floating.
         if isOut {
             panel.setFloating(isOnTop)
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         } else {
             panel.isFloatingPanel = true
             panel.level = Self.level
