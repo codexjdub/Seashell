@@ -49,7 +49,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         get { stash.onTearOff }
         set { stash.onTearOff = newValue }
     }
-    /// A shelf renamed in the panel: its old and new names.
+    /// A shelf renamed, in the panel or in Finder: its old and new names.
     var onShelfRenamed: ((String, String) -> Void)? {
         get { stash.onRenamed }
         set { stash.onRenamed = newValue }

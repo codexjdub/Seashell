@@ -127,6 +127,31 @@ struct NotesLibraryTests {
         #expect(library.notes().map(\.title).sorted() == ["Groceries", "Groceries 2"])
     }
 
+    @Test func versionSavedHereKeepsItsName() throws {
+        let note = try library.create(text: "Groceries")
+        try Data("Groceries\nfrom the other Mac".utf8).write(to: note.url)
+        try setModified(note.url, note.modified.addingTimeInterval(5))
+        guard case .savedAsCopy(var copy) = try library.save("Groceries\nfrom this Mac", to: note) else {
+            Issue.record("expected a separate copy"); return
+        }
+        for _ in 0..<2 { copy = try library.renameToFirstLine(copy, text: "Groceries\nfrom this Mac") }
+        #expect(copy.url.lastPathComponent == "Groceries (edited here).md", "not renamed Groceries 2")
+        // A second one ("Groceries (edited here) 2.md") stays too.
+        let second = try library.create(text: "Groceries (edited here)")
+        #expect(second.url.lastPathComponent == "Groceries (edited here) 2.md")
+        #expect(try library.renameToFirstLine(second, text: "Groceries\nagain").url.lastPathComponent == "Groceries (edited here) 2.md")
+        // A new first line still renames it.
+        #expect(try library.renameToFirstLine(copy, text: "Shopping\nfrom this Mac").url.lastPathComponent == "Shopping.md")
+    }
+
+    @Test func versionSavedHereTakesThePlainNameOnceFree() throws {
+        let note = try library.create(text: "Groceries")
+        let copy = try folder.file("Notes/Groceries (edited here).md")
+        try library.delete(note)
+        let kept = try #require(library.note(at: copy))
+        #expect(try library.renameToFirstLine(kept, text: "Groceries\nmilk").url.lastPathComponent == "Groceries.md")
+    }
+
     @Test func numberedNoteTakesThePlainNameOnceFree() throws {
         let first = try library.create(text: "Groceries\nmilk")
         let second = try library.create(text: "Groceries\neggs")

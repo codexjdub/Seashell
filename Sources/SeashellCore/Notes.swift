@@ -141,9 +141,13 @@ public struct NotesLibrary: Sendable {
         let name = NoteNaming.title(for: text) + ".md"
         let current = note.url.lastPathComponent
         guard name != current else { return note }
-        // Already a numbered copy ("Groceries 2.md") because another note has the
-        // plain name: it stays put, or every visit would rename it again.
-        if FileNaming.isNumberedCopy(current, of: name),
+        // Already a numbered copy ("Groceries 2.md"), or the version saved when
+        // the note changed elsewhere ("Groceries (edited here).md"), because
+        // another note has the plain name: it stays put, or every visit would
+        // rename it again (and lose the hint which version is which).
+        let editedHere = NoteNaming.title(for: text) + " (edited here).md"
+        if FileNaming.isNumberedCopy(current, of: name)
+            || current.lowercased() == editedHere.lowercased() || FileNaming.isNumberedCopy(current, of: editedHere),
            FileManager.default.fileExists(atPath: folder.appending(path: name).path(percentEncoded: false)) {
             return note
         }

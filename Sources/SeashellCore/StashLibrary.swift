@@ -182,6 +182,22 @@ public struct StashLibrary: Sendable {
         return Shelf(url: url)
     }
 
+    /// A shelf renamed outside Seashell (in Finder, or on another Mac) keeps its
+    /// place among the tabs: the saved order swaps the old name for the new.
+    /// Nothing changes if the order doesn't list the old name, or already lists the new.
+    public func carryOrder(from old: String, to new: String) throws {
+        let order = ShelfManifest.read(in: stash).order
+        guard order.contains(old), !order.contains(new) else { return }
+        try saveShelfOrder(order.map { $0 == old ? new : $0 })
+    }
+
+    /// The shelf folder's identity on its disk, which a rename keeps. Nil where
+    /// the disk has none. A fresh URL, as URLs cache resource values.
+    public func folderID(of shelf: Shelf) -> UInt64? {
+        try? URL(filePath: shelf.url.path(percentEncoded: false), directoryHint: .isDirectory)
+            .resourceValues(forKeys: [.fileIdentifierKey]).fileIdentifier
+    }
+
     /// Sends a shelf and everything in it to the Trash.
     public func deleteShelf(_ shelf: Shelf) throws {
         guard !shelf.isDefault else { throw ShelfError.defaultShelf }

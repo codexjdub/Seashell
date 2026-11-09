@@ -19,6 +19,12 @@ public final class StashStore {
     @ObservationIgnored public let library: StashLibrary
     /// Called after each background re-read (a change on disk, or `reload(around:)`).
     @ObservationIgnored public var onChange: (() -> Void)?
+    /// A shelf's folder renamed (in Finder, on another Mac, or by Seashell
+    /// itself): its old and new names. Called before the new list is published.
+    @ObservationIgnored public var onShelfRenamed: ((_ old: String, _ new: String) -> Void)?
+    /// Each shelf's folder identity (see StashLibrary.folderID), as last
+    /// listed, to tell a renamed shelf from one removed and another added.
+    @ObservationIgnored private var folderIDs: [String: UInt64] = [:]
     @ObservationIgnored private var watcher: FolderWatcher?
 
     /// Manifest entries ("Shelf/name") whose items have gone.
@@ -121,7 +127,25 @@ public final class StashStore {
 
     /// Publishes `newShelves`, with the items in `contents` and, for shelves it
     /// doesn't cover, the ones already known.
-    private func apply(_ newShelves: [Shelf], _ contents: [String: ShelfContents]) {
+    private func apply(_ listed: [Shelf], _ contents: [String: ShelfContents]) {
+        var newShelves = listed
+        let renames = renamedShelves(in: newShelves)
+        if !renames.isEmpty {
+            for (old, new) in renames {
+                do {
+                    try library.carryOrder(from: old, to: new)
+                } catch {
+                    Log.error("Couldn’t keep \(new)’s place among the shelves: \(error.localizedDescription)")
+                }
+                Log.info("Shelf \(old) is now \(new)")
+            }
+            newShelves = library.shelves()  // in the order as it is now
+            for (old, new) in renames { onShelfRenamed?(old, new) }
+        }
+        if newShelves.map(\.name) != shelves.map(\.name) || folderIDs.isEmpty {
+            folderIDs = Dictionary(newShelves.compactMap { shelf in library.folderID(of: shelf).map { (shelf.name, $0) } },
+                                   uniquingKeysWith: { first, _ in first })
+        }
         var newItems: [String: [StashItem]] = [:]
         var newVanished: [String: Set<String>] = [:]
         var newArrivals: [String: Set<String>] = [:]
@@ -142,6 +166,18 @@ public final class StashStore {
         if newArrivals != arrivals { arrivals = newArrivals }
         vanishedByShelf = newVanished
         pruneVanishedEntries()
+    }
+
+    /// Shelves gone from the list whose folder now goes by another name in it.
+    private func renamedShelves(in newShelves: [Shelf]) -> [(old: String, new: String)] {
+        let newNames = Set(newShelves.map(\.name)), oldNames = Set(shelves.map(\.name))
+        let goneByID = Dictionary(shelves.filter { !newNames.contains($0.name) }.compactMap { shelf in
+            folderIDs[shelf.name].map { ($0, shelf.name) }
+        }, uniquingKeysWith: { first, _ in first })
+        guard !goneByID.isEmpty else { return [] }
+        return newShelves.filter { !oldNames.contains($0.name) }.compactMap { shelf in
+            library.folderID(of: shelf).flatMap { goneByID[$0] }.map { (old: $0, new: shelf.name) }
+        }
     }
 
     /// Forgets manifest entries whose items have been gone for `pruneGrace`; the

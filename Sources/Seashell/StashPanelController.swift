@@ -19,7 +19,7 @@ final class StashPanelController: NSViewController {
     var onDragOutBegan: (() -> Void)?
     /// A tab dragged out of the panel: that shelf, and where it was let go.
     var onTearOff: ((Shelf, NSPoint) -> Void)?
-    /// A shelf renamed here: its old and new names.
+    /// A shelf renamed, here or in Finder: its old and new names.
     var onRenamed: ((String, String) -> Void)?
 
     private let store: StashStore
@@ -41,6 +41,15 @@ final class StashPanelController: NSViewController {
         self.mover = mover
         self.dropper = dropper
         super.init(nibName: nil, bundle: nil)
+        // Renamed in Finder or on another Mac: as if renamed here.
+        store.onShelfRenamed = { [weak self] old, new in self?.shelfRenamed(from: old, to: new) }
+    }
+
+    /// The panel stays on a renamed shelf, and its tear-off follows. Renaming
+    /// here comes through twice (here, then from the store), which changes nothing.
+    private func shelfRenamed(from old: String, to new: String) {
+        if currentShelfName == old { currentShelfName = new }
+        onRenamed?(old, new)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -277,8 +286,7 @@ final class StashPanelController: NSViewController {
         }
         do {
             let renamed = try store.library.renameShelf(shelf, to: newName)
-            if currentShelfName == name { currentShelfName = renamed.name }
-            onRenamed?(name, renamed.name)
+            shelfRenamed(from: name, to: renamed.name)
             store.reloadShelves()
         } catch {
             Alerts.showError("Couldn’t rename “\(name)”", error)
@@ -488,6 +496,30 @@ extension StashPanelController: NSCollectionViewDataSource, NSCollectionViewDele
     }
 }
 
+/// The selected tab stays blue when the panel doesn't have the keyboard
+/// (pinned or taken out, with another app in front), where AppKit draws it
+/// grey like every other tab. With the keyboard, AppKit draws it as usual.
+final class SelectedStaysBlueCell: NSButtonCell {
+    private func drawsOwnSelection(in controlView: NSView) -> Bool {
+        state == .on && controlView.window?.isKeyWindow != true
+    }
+
+    override func drawBezel(withFrame frame: NSRect, in controlView: NSView) {
+        guard drawsOwnSelection(in: controlView) else { return super.drawBezel(withFrame: frame, in: controlView) }
+        // Where AppKit draws the accessory bar's selected bezel.
+        let bezel = frame.insetBy(dx: 1, dy: 2)
+        NSColor.controlAccentColor.setFill()
+        NSBezierPath(roundedRect: bezel, xRadius: bezel.height / 4, yRadius: bezel.height / 4).fill()
+    }
+
+    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+        guard drawsOwnSelection(in: controlView) else { return super.drawTitle(title, withFrame: frame, in: controlView) }
+        let white = NSMutableAttributedString(attributedString: title)
+        white.addAttribute(.foregroundColor, value: NSColor.white, range: NSRange(location: 0, length: white.length))
+        return super.drawTitle(white, withFrame: frame, in: controlView)
+    }
+}
+
 /// A shelf tab: click to show it; drop files or text on it to stash there, or
 /// items from the grid to move them there. Dragging the tab onto another tab
 /// reorders the shelves (all but Main, which stays first); dragging it out of
@@ -512,6 +544,7 @@ final class ShelfTabButton: NSButton, NSDraggingSource {
     init(shelf: Shelf, target: AnyObject, action: Selector) {
         self.shelf = shelf
         super.init(frame: .zero)
+        cell = SelectedStaysBlueCell(textCell: shelf.name)
         title = shelf.name
         self.target = target
         self.action = action
