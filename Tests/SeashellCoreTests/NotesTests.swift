@@ -144,6 +144,20 @@ struct NotesLibraryTests {
         #expect(try library.renameToFirstLine(copy, text: "Shopping\nfrom this Mac").url.lastPathComponent == "Shopping.md")
     }
 
+    @Test func versionOfANumberedNoteSavedHereKeepsItsName() throws {
+        _ = try library.create(text: "Groceries\nmilk")
+        let numbered = try library.create(text: "Groceries\neggs")
+        #expect(numbered.url.lastPathComponent == "Groceries 2.md")
+        try Data("Groceries\nfrom the other Mac".utf8).write(to: numbered.url)
+        try setModified(numbered.url, numbered.modified.addingTimeInterval(5))
+        guard case .savedAsCopy(let copy) = try library.save("Groceries\nfrom this Mac", to: numbered) else {
+            Issue.record("expected a separate copy"); return
+        }
+        #expect(copy.url.lastPathComponent == "Groceries 2 (edited here).md")
+        #expect(try library.renameToFirstLine(copy, text: "Groceries\nfrom this Mac").url.lastPathComponent
+                == "Groceries 2 (edited here).md", "not renamed Groceries 3")
+    }
+
     @Test func versionSavedHereTakesThePlainNameOnceFree() throws {
         let note = try library.create(text: "Groceries")
         let copy = try folder.file("Notes/Groceries (edited here).md")

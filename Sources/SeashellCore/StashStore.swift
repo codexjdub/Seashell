@@ -20,11 +20,15 @@ public final class StashStore {
     /// Called after each background re-read (a change on disk, or `reload(around:)`).
     @ObservationIgnored public var onChange: (() -> Void)?
     /// A shelf's folder renamed (in Finder, on another Mac, or by Seashell
-    /// itself): its old and new names. Called before the new list is published.
+    /// itself): its old and new names. Called once the new list is published,
+    /// so the renamed shelf is in it.
     @ObservationIgnored public var onShelfRenamed: ((_ old: String, _ new: String) -> Void)?
     /// Each shelf's folder identity (see StashLibrary.folderID), as last
     /// listed, to tell a renamed shelf from one removed and another added.
     @ObservationIgnored private var folderIDs: [String: UInt64] = [:]
+    /// Shelves just renamed here, old name to new, until the list is next
+    /// read: known for sure, even on a disk without folder identities.
+    @ObservationIgnored private var renamedHere: [String: String] = [:]
     @ObservationIgnored private var watcher: FolderWatcher?
 
     /// Manifest entries ("Shelf/name") whose items have gone.
@@ -92,6 +96,16 @@ public final class StashStore {
         if isRescanning { reload(around: nil) }
     }
 
+    /// Renames `shelf` and re-reads the list; reported through `onShelfRenamed`
+    /// like a shelf renamed in Finder. Keeps its place among the shelves.
+    @discardableResult
+    public func renameShelf(_ shelf: Shelf, to name: String) throws -> Shelf {
+        let renamed = try library.renameShelf(shelf, to: name)
+        renamedHere[shelf.name] = renamed.name
+        reloadShelves()
+        return renamed
+    }
+
     /// Re-reads, in the background, the shelves holding `changed` (items in
     /// them, or the shelves themselves); nil re-reads all of Stash. The change
     /// shows a moment later, once it's read.
@@ -130,22 +144,21 @@ public final class StashStore {
     private func apply(_ listed: [Shelf], _ contents: [String: ShelfContents]) {
         var newShelves = listed
         let renames = renamedShelves(in: newShelves)
-        if !renames.isEmpty {
-            for (old, new) in renames {
-                do {
-                    try library.carryOrder(from: old, to: new)
-                } catch {
-                    Log.error("Couldn’t keep \(new)’s place among the shelves: \(error.localizedDescription)")
-                }
-                Log.info("Shelf \(old) is now \(new)")
+        var previousArrivals = arrivals
+        for (old, new) in renames {
+            do {
+                try library.carryOrder(from: old, to: new)
+            } catch {
+                Log.error("Couldn’t keep \(new)’s place among the shelves: \(error.localizedDescription)")
             }
-            newShelves = library.shelves()  // in the order as it is now
-            for (old, new) in renames { onShelfRenamed?(old, new) }
+            // Ones not seen yet stay new under the shelf's new name.
+            if let unseen = previousArrivals.removeValue(forKey: old) { previousArrivals[new, default: []].formUnion(unseen) }
+            Log.info("Shelf \(old) is now \(new)")
         }
-        if newShelves.map(\.name) != shelves.map(\.name) || folderIDs.isEmpty {
-            folderIDs = Dictionary(newShelves.compactMap { shelf in library.folderID(of: shelf).map { (shelf.name, $0) } },
-                                   uniquingKeysWith: { first, _ in first })
-        }
+        if !renames.isEmpty { newShelves = library.ordered(newShelves) }  // the order as it is now
+        // Every time: a shelf replaced by another of the same name has a new folder.
+        folderIDs = Dictionary(newShelves.compactMap { shelf in library.folderID(of: shelf).map { (shelf.name, $0) } },
+                               uniquingKeysWith: { first, _ in first })
         var newItems: [String: [StashItem]] = [:]
         var newVanished: [String: Set<String>] = [:]
         var newArrivals: [String: Set<String>] = [:]
@@ -154,7 +167,7 @@ public final class StashStore {
             newItems[shelf.name] = items
             newVanished[shelf.name] = contents[shelf.name]?.vanished ?? vanishedByShelf[shelf.name] ?? []
             let names = Set(items.map(\.name))
-            var arrived = arrivals[shelf.name, default: []].intersection(names)  // less any since gone
+            var arrived = previousArrivals[shelf.name, default: []].intersection(names)  // less any since gone
             if contents[shelf.name] != nil, let before = itemsByShelf[shelf.name] {
                 let known = Set(before.map(\.name))
                 arrived.formUnion(items.filter { !known.contains($0.name) && !library.localWrites.claim($0.url) }.map(\.name))
@@ -166,17 +179,23 @@ public final class StashStore {
         if newArrivals != arrivals { arrivals = newArrivals }
         vanishedByShelf = newVanished
         pruneVanishedEntries()
+        // Once the new list is out, so what follows a renamed shelf finds it there.
+        for (old, new) in renames { onShelfRenamed?(old, new) }
     }
 
-    /// Shelves gone from the list whose folder now goes by another name in it.
+    /// Shelves gone from the list that now go by another name in it: renamed
+    /// here, or with the same folder under a new name.
     private func renamedShelves(in newShelves: [Shelf]) -> [(old: String, new: String)] {
+        let here = renamedHere
+        renamedHere = [:]
         let newNames = Set(newShelves.map(\.name)), oldNames = Set(shelves.map(\.name))
-        let goneByID = Dictionary(shelves.filter { !newNames.contains($0.name) }.compactMap { shelf in
-            folderIDs[shelf.name].map { ($0, shelf.name) }
-        }, uniquingKeysWith: { first, _ in first })
-        guard !goneByID.isEmpty else { return [] }
-        return newShelves.filter { !oldNames.contains($0.name) }.compactMap { shelf in
-            library.folderID(of: shelf).flatMap { goneByID[$0] }.map { (old: $0, new: shelf.name) }
+        let gone = Set(shelves.map(\.name).filter { !newNames.contains($0) })
+        let added = newShelves.filter { !oldNames.contains($0.name) }
+        guard !gone.isEmpty, !added.isEmpty else { return [] }
+        let goneByID = Dictionary(gone.compactMap { name in folderIDs[name].map { ($0, name) } }, uniquingKeysWith: { first, _ in first })
+        return added.compactMap { shelf in
+            if let old = here.first(where: { $0.value == shelf.name && gone.contains($0.key) })?.key { return (old, shelf.name) }
+            return library.folderID(of: shelf).flatMap { goneByID[$0] }.map { (old: $0, new: shelf.name) }
         }
     }
 

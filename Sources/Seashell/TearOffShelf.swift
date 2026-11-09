@@ -36,9 +36,8 @@ final class TearOffShelves {
         Log.info("Tear-off shelf: \(shelf.name) opened")
     }
 
-    /// A shelf renamed in the panel: its window stays open under the new name.
-    /// (Renamed in Finder or on another Mac, it can't be told from a deletion,
-    /// so the window closes.)
+    /// A shelf renamed, in the panel, in Finder or on another Mac: its window
+    /// stays open under the new name.
     func rename(from old: String, to new: String) {
         guard let shelf = shelves.removeValue(forKey: old) else { return }
         shelf.rename(to: new)
@@ -177,7 +176,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     func rename(to name: String) {
         shelfName = name
         title.stringValue = name
-        refresh()
+        refresh(renamed: true)
     }
 
     func close() {
@@ -192,12 +191,13 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
 
     private var shelf: Shelf? { store.shelves.first { $0.name == shelfName } }
 
-    private func refresh() {
+    /// `renamed`: the shelf was just renamed, and keeps its selection by name.
+    private func refresh(renamed: Bool = false) {
         let newItems = shelf.map { store.items(in: $0) } ?? []
         guard newItems != items else { return }
         let old = items
         items = newItems
-        grid.reload(showing: items, after: old)
+        grid.reload(showing: items, after: old, byName: renamed)
         previewFollowsSelection()
     }
 

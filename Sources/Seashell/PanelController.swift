@@ -37,6 +37,9 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var isOnTop = PanelLayoutMemory.outOnTop {
         didSet { PanelLayoutMemory.outOnTop = isOnTop }
     }
+    /// Seashell itself is moving the window (for a new text size), which
+    /// doesn't change where it's remembered.
+    private var isPlacing = false
     /// The display it's open on.
     private var openDisplay: CGDirectDisplayID?
     /// Clicks for which this answers true don't count as "outside", e.g. on
@@ -111,10 +114,15 @@ final class PanelController: NSObject, NSWindowDelegate {
         guard isOpen, let screen = panel.screen else { return }
         stash.closePreview()
         let frame = isOut ? outWindowFrame() : windowFrame(on: screen)
-        NSAnimationContext.runAnimationGroup { context in
+        // Taken out, it may have to shrink or move to fit the screen at the
+        // new size; that isn't remembered, so it's back as it was at the old size.
+        isPlacing = true
+        NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.15
             panel.animator().setFrame(frame, display: true)
-        }
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated { self?.isPlacing = false }
+        })
     }
 
     // The window is wider than the panel: the icon and pill stick out past its right edge,
@@ -182,7 +190,8 @@ final class PanelController: NSObject, NSWindowDelegate {
               let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements],
                                                      CGWindowID(panel.windowNumber)) as? [[String: Any]]
         else { return false }
-        let frame = panel.frame
+        // The panel itself, not the see-through room beside it.
+        let frame = panelFrame
         let ours = CGRect(x: frame.minX, y: mainHeight - frame.maxY, width: frame.width, height: frame.height)
         let me = NSRunningApplication.current.processIdentifier
         return above.contains { info in
@@ -232,7 +241,9 @@ final class PanelController: NSObject, NSWindowDelegate {
         Log.info("Panel opened on \(screen.localizedName) (\(reason))")
     }
 
-    private func openOut(reason: String) {
+    /// `takesKeyboard`: false when it comes back at launch, while you may be
+    /// typing in another app.
+    private func openOut(reason: String, takesKeyboard: Bool = true) {
         if isOpen {
             panel.orderFrontRegardless()
             panel.makeKey()
@@ -242,7 +253,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.setFrame(outWindowFrame(), display: false)
         panel.alphaValue = 0
         panel.orderFrontRegardless()
-        panel.makeKey()
+        if takesKeyboard { panel.makeKey() }
         panel.makeFirstResponder(stash.grid)
         notes.willShow()
         NSAnimationContext.runAnimationGroup { context in
@@ -258,7 +269,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         guard PanelLayoutMemory.isOut, PanelLayoutMemory.outFrame != nil else { return }
         isOut = true
         applyMode()
-        open(reason: "a window when Seashell quit")
+        openOut(reason: "a window when Seashell quit", takesKeyboard: false)
     }
 
     /// Opens on the shelf called `name`, e.g. chosen in the menu bar menu.
@@ -286,7 +297,6 @@ final class PanelController: NSObject, NSWindowDelegate {
         stopWatchingClicks()
         stash.willHide()
         notes.willHide()
-        if isOut { rememberOutFrame() }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.15
             // A window fades where it is; the panel slides back under the menu bar.
@@ -391,7 +401,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     private func putBack() {
         guard isOut, let screen = panel.screen ?? NSScreen.main else { return }
         stash.closePreview()
-        rememberOutFrame()
         isOut = false
         applyMode()
         openDisplay = screen.displayID
@@ -420,8 +429,10 @@ final class PanelController: NSObject, NSWindowDelegate {
         updateButtons()
     }
 
+    /// Where it's moved to is remembered as it happens (and its size when an
+    /// edge drag ends), so nothing is left to save when it closes or Seashell quits.
     func windowDidMove(_ notification: Notification) {
-        if isOut, isOpen { rememberOutFrame() }
+        if isOut, isOpen, !isPlacing { rememberOutFrame() }
     }
 
     /// Global monitors only see clicks in other apps, which is exactly "outside".
@@ -435,7 +446,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func handleOutside(_ event: NSEvent) {
-        if isPinned || isOut {
+        if isPinned {
             changeCountAtPressOutside = nil
             return
         }

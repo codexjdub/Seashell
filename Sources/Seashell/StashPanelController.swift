@@ -31,6 +31,8 @@ final class StashPanelController: NSViewController {
     private let layout = NSCollectionViewFlowLayout()
     private let emptyLabel = PassThroughLabel(labelWithString: "Drop files here, or shake while dragging.")
     private var currentShelfName = SeashellFolders.defaultShelfName
+    /// The shown shelf was renamed since the grid was last refreshed.
+    private var currentShelfRenamed = false
     private var items: [StashItem] = []
     /// The items in the current drag out of the grid. Text and links go on the
     /// pasteboard as content, not file URLs, so moving to a tab needs these.
@@ -41,14 +43,17 @@ final class StashPanelController: NSViewController {
         self.mover = mover
         self.dropper = dropper
         super.init(nibName: nil, bundle: nil)
-        // Renamed in Finder or on another Mac: as if renamed here.
+        // Renamed here, in Finder or on another Mac.
         store.onShelfRenamed = { [weak self] old, new in self?.shelfRenamed(from: old, to: new) }
     }
 
-    /// The panel stays on a renamed shelf, and its tear-off follows. Renaming
-    /// here comes through twice (here, then from the store), which changes nothing.
+    /// The panel stays on a renamed shelf, with the same items selected, and
+    /// its tear-off follows.
     private func shelfRenamed(from old: String, to new: String) {
-        if currentShelfName == old { currentShelfName = new }
+        if currentShelfName == old {
+            currentShelfName = new
+            currentShelfRenamed = true
+        }
         onRenamed?(old, new)
     }
 
@@ -185,10 +190,12 @@ final class StashPanelController: NSViewController {
 
         let newItems = currentShelf.map { store.items(in: $0) } ?? []
         emptyLabel.isHidden = !newItems.isEmpty
+        let renamed = currentShelfRenamed
+        currentShelfRenamed = false
         guard newItems != items else { return }
         let old = items
         items = newItems
-        grid.reload(showing: items, after: old)
+        grid.reload(showing: items, after: old, byName: renamed)
     }
 
     /// Shows the shelf called `name`, if there is one.
@@ -285,9 +292,7 @@ final class StashPanelController: NSViewController {
             return note("rename cancelled")
         }
         do {
-            let renamed = try store.library.renameShelf(shelf, to: newName)
-            shelfRenamed(from: name, to: renamed.name)
-            store.reloadShelves()
+            try store.renameShelf(shelf, to: newName)  // the store reports it, as for one renamed in Finder
         } catch {
             Alerts.showError("Couldn’t rename “\(name)”", error)
         }

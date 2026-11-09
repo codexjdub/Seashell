@@ -22,12 +22,20 @@ final class StashGridView: NSCollectionView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    /// Dragging across empty space selects, also in a window that moves by its
+    /// background (the panel taken out, a tear-off); otherwise the drag would
+    /// move the window instead. The tiles inside follow the grid.
+    override var mouseDownCanMoveWindow: Bool { false }
+
     /// Reloads to show `items`, keeping selected whichever items were selected
     /// before (`old`, what it showed until now): reloading clears the selection.
-    func reload(showing items: [StashItem], after old: [StashItem]) {
-        let selected = Set(selectionIndexPaths.compactMap { old.indices.contains($0.item) ? old[$0.item].url : nil })
+    /// `byName`: the shelf itself was just renamed, so its items have moved to
+    /// a folder of another name.
+    func reload(showing items: [StashItem], after old: [StashItem], byName: Bool = false) {
+        let key: (StashItem) -> String = byName ? { $0.name } : { $0.url.path(percentEncoded: false) }
+        let selected = Set(selectionIndexPaths.compactMap { old.indices.contains($0.item) ? key(old[$0.item]) : nil })
         reloadData()
-        let again = items.indices.filter { selected.contains(items[$0].url) }.map { IndexPath(item: $0, section: 0) }
+        let again = items.indices.filter { selected.contains(key(items[$0])) }.map { IndexPath(item: $0, section: 0) }
         selectItems(at: Set(again), scrollPosition: [])
     }
 

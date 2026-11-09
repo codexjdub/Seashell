@@ -80,20 +80,24 @@ public struct StashLibrary: Sendable {
     /// `.seashell.json`, so it syncs), then any shelves it doesn't list yet
     /// (made in Finder or on another Mac) in Finder's name order.
     public func shelves() -> [Shelf] {
+        ordered(contents(of: stash, keys: [.isDirectoryKey])
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+            .map(Shelf.init))
+    }
+
+    /// `shelves` sorted as `shelves()` sorts them, by the order saved now.
+    public func ordered(_ shelves: [Shelf]) -> [Shelf] {
         let order = ShelfManifest.read(in: stash).order
         let position = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        return contents(of: stash, keys: [.isDirectoryKey])
-            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-            .map(Shelf.init)
-            .sorted { a, b in
-                if a.isDefault != b.isDefault { return a.isDefault }
-                switch (position[a.name], position[b.name]) {
-                case let (x?, y?): return x < y
-                case (.some, nil): return true
-                case (nil, .some): return false
-                case (nil, nil): return a.name.localizedStandardCompare(b.name) == .orderedAscending
-                }
+        return shelves.sorted { a, b in
+            if a.isDefault != b.isDefault { return a.isDefault }
+            switch (position[a.name], position[b.name]) {
+            case let (x?, y?): return x < y
+            case (.some, nil): return true
+            case (nil, .some): return false
+            case (nil, nil): return a.name.localizedStandardCompare(b.name) == .orderedAscending
             }
+        }
     }
 
     /// Moves `shelf` to `index` among the shelves after Main, and saves the order.

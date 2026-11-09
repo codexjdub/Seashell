@@ -90,7 +90,11 @@ struct WatchingTests {
         store.reloadShelves()
         #expect(store.shelves.map(\.name) == ["Main", "Work", "Garden", "Trip"])
         var renames: [String] = []
-        store.onShelfRenamed = { renames.append("\($0) → \($1)") }
+        var listedThen: [String] = []
+        store.onShelfRenamed = {
+            renames.append("\($0) → \($1)")
+            listedThen = store.shelves.map(\.name)
+        }
         var changes = 0
         store.onChange = { changes += 1 }
 
@@ -101,6 +105,7 @@ struct WatchingTests {
         #expect(store.shelves.map(\.name) == ["Main", "Work", "Garden 2026", "Trip"], "not moved to the end")
         #expect(ShelfManifest.read(in: stash).order == ["Work", "Garden 2026", "Trip"])
         #expect(renames == ["Garden → Garden 2026"])
+        #expect(listedThen == ["Main", "Work", "Garden 2026", "Trip"], "reported once the new list is out")
         #expect(store.items(in: Shelf(url: stash.appending(path: "Garden 2026"))).map(\.name) == ["seeds.txt"])
         #expect(store.arrivals.isEmpty, "its items didn't just arrive")
     }
@@ -137,6 +142,61 @@ struct WatchingTests {
 
         #expect(store.shelves.map(\.name) == ["Main", "Projects", "Trip"])
         #expect(renames == ["Work → Projects"])
+    }
+
+    @Test func renamingThroughTheStoreReportsItOnceTheListIsOut() throws {
+        _ = try folder.folder("Stash/Main")
+        let stash = folder.root.appending(path: "Stash")
+        let store = StashStore(library: StashLibrary(stash: stash, mover: try folder.mover()))
+        let work = try store.library.createShelf(named: "Work")
+        try store.library.createShelf(named: "Trip")
+        store.reloadShelves()
+        var renames: [String] = []
+        store.onShelfRenamed = { old, new in renames.append("\(old) → \(new) \(store.shelves.contains { $0.name == new })") }
+
+        try store.renameShelf(work, to: "Projects")
+
+        #expect(store.shelves.map(\.name) == ["Main", "Projects", "Trip"])
+        #expect(renames == ["Work → Projects true"])
+    }
+
+    @Test func unseenArrivalsGoWithARenamedShelf() async throws {
+        _ = try folder.folder("Stash/Main")
+        let stash = folder.root.appending(path: "Stash")
+        let store = StashStore(library: StashLibrary(stash: stash, mover: try folder.mover()))
+        let garden = try store.library.createShelf(named: "Garden")
+        store.reloadShelves()
+        var changes = 0
+        store.onChange = { changes += 1 }
+        try folder.file("Stash/Garden/from the iPhone.jpg")
+        store.reload(around: [garden.url])
+        for _ in 0..<50 where changes == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(store.arrivals == ["Garden": ["from the iPhone.jpg"]])
+
+        try FileManager.default.moveItem(at: garden.url, to: stash.appending(path: "Allotment"))
+        store.reloadShelves()
+
+        #expect(store.arrivals == ["Allotment": ["from the iPhone.jpg"]])
+    }
+
+    @Test func aShelfReplacedUnderTheSameNameIsStillFollowed() throws {
+        _ = try folder.folder("Stash/Main")
+        let stash = folder.root.appending(path: "Stash")
+        let store = StashStore(library: StashLibrary(stash: stash, mover: try folder.mover()))
+        for name in ["Trip", "Work"] { try store.library.createShelf(named: name) }
+        store.reloadShelves()
+        var renames: [String] = []
+        store.onShelfRenamed = { renames.append("\($0) → \($1)") }
+
+        // A new Trip in place of the old, both between two looks.
+        try FileManager.default.removeItem(at: stash.appending(path: "Trip"))
+        _ = try folder.folder("Stash/Trip")
+        store.reloadShelves()
+        try FileManager.default.moveItem(at: stash.appending(path: "Trip"), to: stash.appending(path: "Trip 2027"))
+        store.reloadShelves()
+
+        #expect(renames == ["Trip → Trip 2027"])
+        #expect(store.shelves.map(\.name) == ["Main", "Trip 2027", "Work"])
     }
 
     @Test func vanishedEntriesArePrunedAfterGrace() async throws {
