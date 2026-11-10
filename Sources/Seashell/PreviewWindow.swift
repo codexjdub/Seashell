@@ -13,10 +13,14 @@ final class PreviewWindow {
     private lazy var previewView: QLPreviewView? = QLPreviewView(frame: .zero, style: .normal)
     private let title = NSTextField(labelWithString: "")
 
-    func show(_ url: URL, below panelFrame: NSRect, in visibleFrame: NSRect, level: NSWindow.Level) {
-        window.level = NSWindow.Level(rawValue: level.rawValue + 1)
+    /// Below `owner`, just above its level, and on every Space only if it is:
+    /// an unpinned window's preview stays on its Space with it.
+    func show(_ url: URL, below owner: NSWindow, in visibleFrame: NSRect) {
+        window.level = NSWindow.Level(rawValue: owner.level.rawValue + 1)
+        window.collectionBehavior = owner.collectionBehavior.contains(.canJoinAllSpaces)
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary, .transient] : [.fullScreenAuxiliary, .transient]
         title.font = UIScale.font(12, weight: .semibold)
-        window.setFrame(PanelGeometry.previewFrame(below: panelFrame, in: visibleFrame), display: false)
+        window.setFrame(PanelGeometry.previewFrame(below: owner.frame, in: visibleFrame), display: false)
         update(url)
         window.orderFront(nil)
         isShowing = true
@@ -42,7 +46,6 @@ final class PreviewWindow {
                              backing: .buffered, defer: false)
         window.isFloatingPanel = true
         window.hidesOnDeactivate = false
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true

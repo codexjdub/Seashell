@@ -56,6 +56,20 @@ struct FileNamingTests {
         #expect(FileNaming.snippetName(for: " \n\t ", date: date) == "Snippet 2026-10-17 0942.txt")
     }
 
+    @Test func snippetNameReadsOnlyTheFirstWords() {
+        // Runs of spaces and line breaks between words, before and after the sixth.
+        #expect(FileNaming.snippetName(for: "  one   two\n\nthree \t four  five \n six   seven eight", date: .now)
+                == "one two three four five six.txt")
+        #expect(FileNaming.snippetName(for: "few  words\n", date: .now) == "few words.txt")
+        // A long text is named as quickly as a short one: only its first words are split off.
+        let long = "Shopping list for the week " + String(repeating: "and more words ", count: 2_000_000)
+        let clock = ContinuousClock()
+        var name = ""
+        let took = clock.measure { name = FileNaming.snippetName(for: long, date: .now) }
+        #expect(name == "Shopping list for the week and.txt")
+        #expect(took < .milliseconds(50), "took \(took)")
+    }
+
     @Test func linkNames() throws {
         let url = try #require(URL(string: "https://example.com/page"))
         #expect(FileNaming.linkName(for: url, title: "Example: Domain") == "Example- Domain.webloc")

@@ -277,6 +277,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     }
 
     @objc private func togglePin() {
+        preview.hide()  // shown for the old level and Spaces
         isPinned.toggle()
         if isPinned { window.orderFrontRegardless() }
         onStateChange?()
@@ -471,7 +472,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         if preview.isShowing {
             preview.hide()
         } else if let item = selectedItems.first, let screen = window.screen {
-            preview.show(item.url, below: window.frame, in: screen.visibleFrame, level: window.level)
+            preview.show(item.url, below: window, in: screen.visibleFrame)
         }
     }
 

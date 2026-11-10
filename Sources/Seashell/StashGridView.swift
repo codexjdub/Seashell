@@ -52,11 +52,25 @@ final class StashGridView: NSCollectionView {
         }
     }
 
+    /// Where the second click of a double-click on an item went down: it opens
+    /// the item when it's let go there, not when it presses, which may be the
+    /// start of a drag.
+    private var doubleClickStart: NSPoint?
+
     override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        doubleClickStart = event.clickCount == 2 && indexPathForItem(at: point) != nil ? point : nil
         super.mouseDown(with: event)
-        if event.clickCount == 2, indexPathForItem(at: convert(event.locationInWindow, from: nil)) != nil {
-            onOpen?()
-        }
+    }
+
+    /// A drag out never gets here (the drag takes the release); one that went
+    /// nowhere has moved off.
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        guard let start = doubleClickStart else { return }
+        doubleClickStart = nil
+        let point = convert(event.locationInWindow, from: nil)
+        if hypot(point.x - start.x, point.y - start.y) <= 4, indexPathForItem(at: point) != nil { onOpen?() }
     }
 
     /// Right-clicking an item that isn't selected selects just that item first, like Finder.

@@ -263,15 +263,29 @@ struct FileMoverTests {
         #expect(!exists(kept))
     }
 
-    @Test func batchFailsWhereTheManifestCantBeWritten() throws {
-        let mover = try folder.mover()
+    @Test func aBatchDoneWhereTheManifestCantBeWrittenSucceedsAndSaysSoOnce() throws {
+        let problems = Problems()
+        let mover = try folder.mover(listProblem: problems.add)
         let a = try folder.file("Stash/Main/a.txt")
         let b = try folder.file("Stash/Main/b.txt")
         try folder.file("Stash/Main/\(ShelfManifest.fileName)", "{ not json")
         for result in mover.delete([a, b]) {
-            #expect(throws: ShelfManifestError.unreadable("Main")) { try result.get() }
+            #expect(throws: Never.self) { try result.get() }
         }
-        #expect(!exists(a) && !exists(b), "trashed all the same, as one at a time did")
+        #expect(!exists(a) && !exists(b))
+        #expect(problems.all == [.unreadable("Main")], "once for the shelf, not once per item")
+        #expect(try String(contentsOf: shelf.appending(path: ShelfManifest.fileName), encoding: .utf8) == "{ not json", "left untouched")
+    }
+
+    @Test func renamingWhereTheManifestCantBeWrittenSucceedsAndSaysSo() throws {
+        let problems = Problems()
+        let mover = try folder.mover(listProblem: problems.add)
+        let item = try folder.file("Stash/Main/report.pdf")
+        try folder.file("Stash/Main/\(ShelfManifest.fileName)", "{ not json")
+        let renamed = try mover.rename(item, to: "final.pdf")
+        #expect(renamed.lastPathComponent == "final.pdf" && exists(renamed))
+        _ = try mover.stash(text: "a snippet", into: shelf)
+        #expect(problems.all == [.unreadable("Main"), .unreadable("Main")])
     }
 
     @Test func undoingADropTakesBackEveryFile() throws {
@@ -314,5 +328,17 @@ struct FileMoverTests {
         #expect(again == stashed)
         #expect(folder.names(in: shelf).filter { !$0.hasPrefix(".") } == ["report.pdf"])
         #expect(ShelfManifest.read(in: shelf).origins["report.pdf"] == source.path(percentEncoded: false), "keeps its real origin")
+    }
+}
+
+/// What a FileMover reported through `listProblem`, collected for a test.
+final class Problems: @unchecked Sendable {
+    private let lock = NSLock()
+    private var problems: [ShelfManifestError] = []
+
+    var all: [ShelfManifestError] { lock.withLock { problems } }
+
+    func add(_ problem: any Error) {
+        lock.withLock { problems.append(problem as? ShelfManifestError ?? .unreadable("not a list problem: \(problem)")) }
     }
 }

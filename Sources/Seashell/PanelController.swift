@@ -163,8 +163,10 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.frame.insetBy(dx: sideSpace, dy: 0)
     }
 
-    /// Its frame while it's on screen.
-    var shownFrame: NSRect? { isShowing ? panel.frame : nil }
+    /// Its frame and level while it's on screen.
+    var shown: (frame: NSRect, level: NSWindow.Level)? { isShowing ? (panel.frame, panel.level) : nil }
+    /// Taken out, put back, or pinned or unpinned out: its level may have changed.
+    var onModeChanged: (() -> Void)?
 
     /// Open and actually on screen. Something else (Mission Control, say) can
     /// hide the panel while Seashell still thinks it's open.
@@ -177,14 +179,14 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     /// Whether the shortcut or the menu would close it now, rather than open
-    /// it or bring it forward. Taken out, only once no other app's window is
-    /// over it.
+    /// it or bring it forward. Taken out, only once no other window is over it.
     var togglesClosed: Bool {
         isOut ? isShowing && !isCovered : isShowing
     }
 
-    /// Taken out: another app's window lies over part of it. (Window owners
-    /// and bounds don't need Screen Recording permission.)
+    /// Taken out: another window lies over part of it, another app's or one
+    /// of Seashell's own (an unpinned note window or tear-off shelf). (Window
+    /// owners and bounds don't need Screen Recording permission.)
     private var isCovered: Bool {
         guard let mainHeight = NSScreen.screens.first?.frame.maxY,
               let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements],
@@ -193,10 +195,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         // The panel itself, not the see-through room beside it.
         let frame = panelFrame
         let ours = CGRect(x: frame.minX, y: mainHeight - frame.maxY, width: frame.width, height: frame.height)
-        let me = NSRunningApplication.current.processIdentifier
         return above.contains { info in
             guard info[kCGWindowLayer as String] as? Int == panel.level.rawValue,
-                  info[kCGWindowOwnerPID as String] as? pid_t != me,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let boundsInfo = info[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: boundsInfo)
@@ -425,6 +425,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.isMovableByWindowBackground = isOut
         topHandle.isHidden = !isOut
         updateButtons()
+        onModeChanged?()
     }
 
     /// Where it's moved to is remembered as it happens (and its size when an
@@ -583,6 +584,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// stay above every other window.
     @objc private func togglePin() {
         if isOut {
+            stash.closePreview()  // shown for the old level and Spaces
             isOnTop.toggle()
             applyMode()
             if isOnTop { panel.orderFrontRegardless() }
@@ -822,6 +824,12 @@ final class SeashellPanel: NSPanel {
 
     override func cancelOperation(_ sender: Any?) {
         onEscape?()
+    }
+
+    /// Taken out and unpinned: a click brings it to the front.
+    override func sendEvent(_ event: NSEvent) {
+        comeForwardIfClicked(event)
+        super.sendEvent(event)
     }
 
     override func keyDown(with event: NSEvent) {

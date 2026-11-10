@@ -32,11 +32,11 @@ final class TestFolder {
     }
 
     /// A FileMover whose "Trash" is a folder inside this test folder.
-    func mover(simulateOtherVolume: Bool = false) throws -> FileMover {
+    func mover(simulateOtherVolume: Bool = false, listProblem: @escaping FileMover.ListProblem = { _ in }) throws -> FileMover {
         let trash = try folder("Trash")
         return FileMover(trash: { url in
             try FileManager.default.moveItem(at: url, to: trash.appending(path: url.lastPathComponent))
-        }, simulateOtherVolume: simulateOtherVolume)
+        }, simulateOtherVolume: simulateOtherVolume, listProblem: listProblem)
     }
 
     func names(in folder: URL) -> [String] {

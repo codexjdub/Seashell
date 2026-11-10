@@ -44,7 +44,8 @@ public enum FileNaming {
     /// File name for stashed text: its first few words (at most 6 words and 40
     /// characters), or `Snippet 2026-10-17 0942.txt` when it has none.
     public static func snippetName(for text: String, date: Date) -> String {
-        var words = text.split(whereSeparator: \.isWhitespace).prefix(6).map(String.init)
+        // Split no further than that: the text can be megabytes long.
+        var words = text.split(maxSplits: 6, whereSeparator: \.isWhitespace).prefix(6).map(String.init)
         var name = sanitized(words.joined(separator: " "))
         while name.count > 40, words.count > 1 {
             words.removeLast()

@@ -1,9 +1,9 @@
 import Foundation
 
 /// A shelf's `.seashell.json`: item order and where each item came from. The
-/// Stash folder has one too, for the order of the shelves. It syncs with the
-/// folder, so every Mac sees the same order.
-public struct ShelfManifest: Codable, Equatable, Sendable {
+/// Stash folder has one too, for the order of the shelves. Read and written as
+/// FolderManifest says.
+public struct ShelfManifest: FolderManifest, Equatable, Sendable {
     public static let fileName = ".seashell.json"
 
     public var version = 1
@@ -19,43 +19,6 @@ public struct ShelfManifest: Codable, Equatable, Sendable {
         version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
         order = try container.decodeIfPresent([String].self, forKey: .order) ?? []
         origins = try container.decodeIfPresent([String: String].self, forKey: .origins) ?? [:]
-    }
-
-    static func url(in shelf: URL) -> URL {
-        shelf.appending(path: fileName, directoryHint: .notDirectory)
-    }
-
-    /// The shelf's manifest. A missing or unreadable one counts as empty.
-    public static func read(in shelf: URL) -> ShelfManifest {
-        let url = url(in: shelf)
-        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return ShelfManifest() }
-        do {
-            return try Coordinated.read(url) { try JSONDecoder().decode(ShelfManifest.self, from: Data(contentsOf: $0)) }
-        } catch {
-            Log.error("Unreadable \(fileName) in \(shelf.lastPathComponent): \(error.localizedDescription)")
-            return ShelfManifest()
-        }
-    }
-
-    /// Read, change and write back under one coordinated write. Merging, so
-    /// iCloud hands over the current version before it's read. One that exists
-    /// but can't be read is left as it is: writing a fresh one would drop every
-    /// item's place and Put Back, on every Mac.
-    static func update(in shelf: URL, _ change: (inout ShelfManifest) -> Void) throws {
-        try Coordinated.write(url(in: shelf), options: .forMerging) { url in
-            var manifest = ShelfManifest()
-            if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
-                do {
-                    manifest = try JSONDecoder().decode(ShelfManifest.self, from: Data(contentsOf: url))
-                } catch {
-                    throw ShelfManifestError.unreadable(shelf.lastPathComponent)
-                }
-            }
-            change(&manifest)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(manifest).write(to: url, options: .atomic)
-        }
     }
 
     /// Puts `name` first and records its origin, replacing any earlier entry.

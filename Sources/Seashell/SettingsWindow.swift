@@ -20,13 +20,25 @@ final class SettingsWindow: NSObject {
     private let shortcutPopup = NSPopUpButton()
     private let folderPath = NSTextField(labelWithString: "")
 
-    /// The pull-down panel's frame while it's open, so Settings opens below it.
-    var panelFrame: (() -> NSRect?)?
+    /// The pull-down panel's frame and level while it's open, so Settings
+    /// opens below it, or comes in front of it.
+    var shownPanel: (() -> (frame: NSRect, level: NSWindow.Level)?)?
+    /// Lifted in front of the panel, until the panel closes or changes.
+    private var isLifted = false
 
+    /// Asked for while the open panel covers it (pulled down over it since,
+    /// or too tall to leave room below), it comes in front of the panel where
+    /// it is, until the panel closes; otherwise it's an ordinary window.
     func show() {
         let isNew = !window.isVisible
         refreshLoginItem()
         if isNew { place() }
+        if let panel = shownPanel?(), panel.frame.intersects(window.frame) {
+            window.level = NSWindow.Level(rawValue: panel.level.rawValue + 1)
+            isLifted = true
+        } else {
+            settleDown()
+        }
         NSApp.activate()
         // A non-activating panel: it takes the keyboard even if macOS doesn't
         // bring Seashell forward (as when opened from the pull-down panel).
@@ -34,10 +46,18 @@ final class SettingsWindow: NSObject {
         Log.info("Settings opened")
     }
 
+    /// The panel closed, or its level changed: an ordinary window again, which
+    /// the panel (and other apps' windows) can go over.
+    func settleDown() {
+        guard isLifted else { return }
+        isLifted = false
+        window.level = .normal
+    }
+
     /// Below the pull-down panel if it's open, so neither covers the other;
     /// otherwise in the middle of the screen.
     private func place() {
-        guard let panel = panelFrame?(), let screen = NSScreen.screens.first(where: { $0.frame.intersects(panel) }) else {
+        guard let panel = shownPanel?()?.frame, let screen = NSScreen.screens.first(where: { $0.frame.intersects(panel) }) else {
             window.center()
             return
         }

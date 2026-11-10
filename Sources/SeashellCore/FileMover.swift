@@ -24,8 +24,14 @@ public enum FileMoverError: LocalizedError, Equatable {
 
 /// Every file operation on Stash: moving things in, between shelves, back out
 /// to where they came from, and to the Trash. Keeps each shelf's manifest in step.
+///
+/// An operation done on disk counts as done even if a shelf's manifest then
+/// couldn't be written (one that exists but can't be read is left untouched):
+/// that goes to `listProblem`, once per shelf, rather than failing it.
 public struct FileMover: Sendable {
     public typealias Trash = @Sendable (URL) throws -> Void
+    /// A shelf's manifest couldn't be written, after what it records was done.
+    public typealias ListProblem = @Sendable (any Error) -> Void
 
     public static let systemTrash: Trash = { url in
         try FileManager.default.trashItem(at: url, resultingItemURL: nil)
@@ -36,15 +42,19 @@ public struct FileMover: Sendable {
     private let simulateOtherVolume: Bool
     /// Where it notes what it puts on a shelf, so the store doesn't count it as arrived.
     let localWrites: LocalWrites
+    private let listProblem: ListProblem
 
-    public init(trash: @escaping Trash = FileMover.systemTrash, localWrites: LocalWrites = .shared) {
-        self.init(trash: trash, simulateOtherVolume: false, localWrites: localWrites)
+    public init(trash: @escaping Trash = FileMover.systemTrash, localWrites: LocalWrites = .shared,
+                listProblem: @escaping ListProblem = { _ in }) {
+        self.init(trash: trash, simulateOtherVolume: false, localWrites: localWrites, listProblem: listProblem)
     }
 
-    init(trash: @escaping Trash, simulateOtherVolume: Bool, localWrites: LocalWrites = .shared) {
+    init(trash: @escaping Trash, simulateOtherVolume: Bool, localWrites: LocalWrites = .shared,
+         listProblem: @escaping ListProblem = { _ in }) {
         self.trash = trash
         self.simulateOtherVolume = simulateOtherVolume
         self.localWrites = localWrites
+        self.listProblem = listProblem
     }
 
     // MARK: Into Stash
@@ -155,8 +165,8 @@ public struct FileMover: Sendable {
         // Another item already has that name (a change of case alone is fine).
         if exists(destination), cleaned.lowercased() != current.lowercased() { throw FileMoverError.nameTaken(cleaned) }
         try writing(destination) { try Coordinated.move(item, to: destination) }
-        try ShelfManifest.update(in: shelf) { $0.rename(current, to: cleaned) }
         Log.info("Renamed \(current) → \(cleaned)")
+        updateList(in: shelf) { $0.rename(current, to: cleaned) }
         return destination
     }
 
@@ -244,24 +254,30 @@ public struct FileMover: Sendable {
     /// One operation, its manifest changes written when it's done.
     private func once<T>(_ operation: (ManifestEdits) throws -> T) throws -> T {
         let edits = ManifestEdits()
-        let result = try operation(edits)
-        if let error = edits.write().values.first { throw error }
-        return result
+        defer { report(edits.write()) }
+        return try operation(edits)
     }
 
-    /// The same operation on each input, then each manifest written once. An
-    /// input whose manifest change couldn't be written fails with that error,
-    /// as it would on its own.
+    /// The same operation on each input, then each manifest written once.
     private func batch<Input, T>(_ inputs: [Input], _ operation: (Input, ManifestEdits) throws -> T) -> [Result<T, any Error>] {
         let edits = ManifestEdits()
-        let results = inputs.enumerated().map { index, input in
-            edits.item = index
-            return Result { try operation(input, edits) }
+        defer { report(edits.write()) }
+        return inputs.map { input in Result { try operation(input, edits) } }
+    }
+
+    /// One change to `shelf`'s manifest, reported rather than thrown if it can't be written.
+    private func updateList(in shelf: URL, _ change: (inout ShelfManifest) -> Void) {
+        do {
+            try ShelfManifest.update(in: shelf, change)
+        } catch {
+            report([error])
         }
-        let failed = edits.write()
-        return results.enumerated().map { index, result in
-            if case .success = result, let error = failed[index] { return .failure(error) }
-            return result
+    }
+
+    private func report(_ problems: [any Error]) {
+        for problem in problems {
+            Log.error("A shelf’s \(ShelfManifest.fileName) wasn’t updated: \(problem.localizedDescription)")
+            listProblem(problem)
         }
     }
 
@@ -310,8 +326,8 @@ public struct FileMover: Sendable {
     private func write(_ data: Data, named name: String, into shelf: URL) throws -> URL {
         let destination = FileNaming.uniqueDestination(for: name, in: shelf, isDirectory: false)
         try writing(destination) { try Coordinated.write(destination) { try data.write(to: $0, options: .withoutOverwriting) } }
-        try ShelfManifest.update(in: shelf) { $0.add(destination.lastPathComponent, origin: nil) }
         Log.info("Stashed \(destination.lastPathComponent) → \(shelf.lastPathComponent)")
+        updateList(in: shelf) { $0.add(destination.lastPathComponent, origin: nil) }
         return destination
     }
 
@@ -336,14 +352,12 @@ public struct FileMover: Sendable {
 /// the end, so trashing or moving many items doesn't rewrite (and re-upload to
 /// iCloud) a shelf's manifest for each one.
 private final class ManifestEdits {
-    /// Which of the batch's inputs is being worked on.
-    var item = 0
-    private var edits: [(item: Int, shelf: URL, change: (inout ShelfManifest) -> Void)] = []
+    private var edits: [(shelf: URL, change: (inout ShelfManifest) -> Void)] = []
     /// Shelves' Put Back origins, read once each, as they were before the batch.
     private var origins: [URL: [String: String]] = [:]
 
     func change(_ shelf: URL, _ change: @escaping (inout ShelfManifest) -> Void) {
-        edits.append((item, Self.key(shelf), change))
+        edits.append((Self.key(shelf), change))
     }
 
     /// Where the stashed `item` came from, if its shelf's manifest knows.
@@ -354,9 +368,9 @@ private final class ManifestEdits {
     }
 
     /// Writes each shelf's changes, in order, in one update. Returns the error
-    /// for each input whose changes couldn't be written.
-    func write() -> [Int: any Error] {
-        var failed: [Int: any Error] = [:]
+    /// for each shelf whose changes couldn't be written.
+    func write() -> [any Error] {
+        var failed: [any Error] = []
         var shelves: [URL] = []
         for edit in edits where !shelves.contains(edit.shelf) { shelves.append(edit.shelf) }
         for shelf in shelves {
@@ -364,7 +378,7 @@ private final class ManifestEdits {
             do {
                 try ShelfManifest.update(in: shelf) { manifest in mine.forEach { $0.change(&manifest) } }
             } catch {
-                mine.forEach { failed[$0.item] = error }
+                failed.append(error)
             }
         }
         return failed

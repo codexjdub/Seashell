@@ -49,7 +49,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func launch(with folders: SeashellFolders) {
         let settings = AppSettings.shared
-        let mover = FileMover()
+        // Done, but a shelf's list of items couldn't be written: said on its own,
+        // so the action itself isn't reported as failed.
+        let mover = FileMover(listProblem: { problem in
+            let detail = problem.localizedDescription
+            Task { @MainActor in
+                Alerts.tell("A shelf’s list of items wasn’t updated",
+                            detail: detail + " What you did went ahead, but its items may show out of order, and Put Back may not know where they came from.")
+            }
+        })
         let store = StashStore(library: StashLibrary(stash: folders.stash, mover: mover))
         // Finder and iCloud touch hidden files often; log only real changes in what's stashed.
         var lastSummary = Self.summary(of: store)
@@ -75,7 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                     settings: settingsWindow, tips: tipsWindow)
         tipsWindow.onOpenPanel = { panel.open(reason: "tips") }
         panel.openSettings = { [settingsWindow] in settingsWindow.show() }
-        settingsWindow.panelFrame = { panel.shownFrame }
+        settingsWindow.shownPanel = { panel.shown }
+        panel.onModeChanged = { [settingsWindow] in settingsWindow.settleDown() }
         panel.ignoresClick = { [weak self] point in self?.menuBar?.isOnIcon(point) ?? false }
         let services = ServiceProvider(store: store, notesStore: notesStore, dropper: dropper, panel: panel)
         self.services = services
@@ -135,8 +144,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let updateScrollWatching: @MainActor @Sendable () -> Void = { [edgeScrollWatcher] in
             edgeScrollWatcher.isWatching = AppSettings.shared.opensOnPullDown || panel.isOpen
         }
-        panel.onOpenChanged = {
+        panel.onOpenChanged = { [settingsWindow] in
             updateScrollWatching()
+            if !panel.isOpen { settingsWindow.settleDown() }
             // What's new has been seen once the panel has been open (its shell shows the pearl meanwhile).
             if !panel.isOpen { store.markArrivalsSeen() }
         }

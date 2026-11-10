@@ -155,7 +155,7 @@ final class StashPanelController: NSViewController {
         }
         guard let item = selectedItems.first, let window = grid.window, let screen = window.screen else { return }
         note("preview of \(item.name)")
-        preview.show(item.url, below: window.frame, in: screen.visibleFrame, level: window.level)
+        preview.show(item.url, below: window, in: screen.visibleFrame)
     }
 
     /// Closes the preview if it's open; true if it was.
