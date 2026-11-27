@@ -117,6 +117,8 @@ enum ItemActions {
     struct MenuHandlers {
         var open: @MainActor () -> Void
         var quickLook: @MainActor () -> Void
+        /// Copies the selection, as ⌘C does (the tiles show it).
+        var copy: @MainActor () -> Void
         var paste: @MainActor () -> Void
         var rename: @MainActor (StashItem) -> Void
         var putBack: @MainActor ([StashItem]) -> Void
@@ -145,7 +147,7 @@ enum ItemActions {
         menu.addItem(.separator())
         add("Copy") {
             note("Copy \(count)")
-            copy(selection)
+            handlers.copy()
         }
         if selection.contains(where: TextRecognition.canRead) {
             add("Copy Text") {

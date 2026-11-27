@@ -79,9 +79,7 @@ final class SealView: NSView {
     private static let hinge = CGPoint(x: 0.547, y: 0.293)
 
     private let shell = CALayer()
-    /// The pearl's shadow; its face is a sublayer, clipped round.
-    private let pearl = CALayer()
-    private let pearlFace = CAGradientLayer()
+    private let pearl = PearlLayer()
     private weak var target: AnyObject?
     private let action: Selector?
     private var isLeaning = false
@@ -94,21 +92,6 @@ final class SealView: NSView {
         wantsLayer = true
         shell.contentsGravity = .resizeAspect
         layer?.addSublayer(shell)
-
-        pearlFace.type = .radial
-        // A highlight up and to the left, darkening to the rim.
-        pearlFace.startPoint = CGPoint(x: 0.35, y: 0.7)
-        pearlFace.endPoint = CGPoint(x: 1.05, y: 1.4)
-        pearlFace.colors = [NSColor.white, NSColor(srgbRed: 0.965, green: 0.933, blue: 0.949, alpha: 1),
-                            NSColor(srgbRed: 0.89, green: 0.827, blue: 0.867, alpha: 1),
-                            NSColor(srgbRed: 0.788, green: 0.71, blue: 0.769, alpha: 1)].map(\.cgColor)
-        pearlFace.locations = [0, 0.18, 0.55, 1]
-        pearlFace.masksToBounds = true
-        pearl.addSublayer(pearlFace)
-        pearl.shadowColor = NSColor.black.cgColor
-        pearl.shadowOpacity = 0.35
-        pearl.shadowRadius = 1
-        pearl.shadowOffset = CGSize(width: 0, height: -1)
         shell.addSublayer(pearl)
 
         Self.all.add(self)
@@ -127,12 +110,8 @@ final class SealView: NSView {
         shell.bounds = CGRect(origin: .zero, size: bounds.size)
         shell.position = CGPoint(x: bounds.width * Self.hinge.x, y: bounds.height * Self.hinge.y)
         // Nestled just below the hinge, about a quarter of the shell across.
-        let side = (bounds.width * 0.28).rounded()
-        pearl.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        pearl.side = (bounds.width * 0.28).rounded()
         pearl.position = CGPoint(x: bounds.width * Self.hinge.x, y: bounds.height * 0.22)
-        pearl.shadowPath = CGPath(ellipseIn: pearl.bounds, transform: nil)
-        pearlFace.frame = pearl.bounds
-        pearlFace.cornerRadius = side / 2
         CATransaction.commit()
     }
 
@@ -152,8 +131,7 @@ final class SealView: NSView {
         let picture = Seal.picture
         shell.contentsScale = picture.recommendedLayerContentsScale(scale)
         shell.contents = picture.layerContents(forContentsScale: shell.contentsScale)
-        pearlFace.contentsScale = scale
-        pearl.contentsScale = scale
+        pearl.setScale(scale)
     }
 
     // MARK: Clicking
@@ -330,13 +308,7 @@ final class SealView: NSView {
         CATransaction.setDisableActions(true)
         pearl.isHidden = !show
         CATransaction.commit()
-        guard show, animated, !Self.reduceMotion, window?.isVisible == true else { return }
-        let pop = CASpringAnimation(keyPath: "transform.scale")
-        pop.fromValue = 0
-        pop.toValue = 1
-        pop.damping = 9
-        pop.stiffness = 260
-        pop.duration = pop.settlingDuration
-        pearl.add(pop, forKey: "pop")
+        guard show, animated, window?.isVisible == true else { return }
+        pearl.pop()
     }
 }

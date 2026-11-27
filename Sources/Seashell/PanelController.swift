@@ -93,6 +93,11 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var changeCountAtPressOutside: Int?
     /// Items dragged out of a shelf, until they leave the panel or are let go.
     private var dragOutWatch: Task<Void, Never>?
+    /// Counts slides: the settle at the end of one is skipped once another
+    /// has started, or the panel has closed.
+    private var slides = 0
+    /// How far past its place the panel slides before settling back.
+    private static let settleDepth: CGFloat = 4
 
     init(store: StashStore, notesStore: NotesStore, noteWindows: NoteWindows, mover: FileMover, dropper: StashDropper) {
         stash = StashPanelController(store: store, mover: mover, dropper: dropper)
@@ -112,7 +117,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         pill.layer?.cornerRadius = UIScale.pt(Self.pillWidth) / 2
         updateButtons()
         guard isOpen, let screen = panel.screen else { return }
-        stash.closePreview()
+        stash.closePreview(animated: false)
+        slides += 1  // a slide still settling would go to the old size
         let frame = isOut ? outWindowFrame() : windowFrame(on: screen)
         // Taken out, it may have to shrink or move to fit the screen at the
         // new size; that isn't remembered, so it's back as it was at the old size.
@@ -220,7 +226,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         if isShowing, screen.displayID == openDisplay { return }
         let frame = windowFrame(on: screen)
 
-        if !isOpen {
+        let slidesDown = !isOpen
+        if slidesDown {
             panel.setFrame(PanelGeometry.hiddenFrame(for: frame), display: false)
             panel.alphaValue = 0
         }
@@ -228,10 +235,20 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(stash.grid)
         notes.willShow()
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.18
-            panel.animator().setFrame(frame, display: true)
-            panel.animator().alphaValue = 1
+        if slidesDown { stash.willShow() }
+        slides += 1
+        if Motion.isReduced {
+            panel.setFrame(frame, display: true)
+            panel.alphaValue = 1
+        } else if slidesDown {
+            slideDown(to: frame)
+        } else {
+            // Already open on another display: it moves there.
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.18
+                panel.animator().setFrame(frame, display: true)
+                panel.animator().alphaValue = 1
+            }
         }
         if !isOpen {
             isOpen = true
@@ -239,6 +256,27 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
         openDisplay = screen.displayID
         Log.info("Panel opened on \(screen.localizedName) (\(reason))")
+    }
+
+    /// Down from under the menu bar a little past `frame`, then back up into
+    /// it, as if it settled: 0.28 s in all.
+    private func slideDown(to frame: CGRect) {
+        let slide = slides
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.2
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.8, 0.4, 1)
+            panel.animator().setFrame(frame.offsetBy(dx: 0, dy: -Self.settleDepth), display: true)
+            panel.animator().alphaValue = 1
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.slides == slide, self.isOpen, !self.isOut else { return }
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.08
+                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    self.panel.animator().setFrame(frame, display: true)
+                }
+            }
+        })
     }
 
     /// `takesKeyboard`: false when it comes back at launch, while you may be
@@ -256,6 +294,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         if takesKeyboard { panel.makeKey() }
         panel.makeFirstResponder(stash.grid)
         notes.willShow()
+        stash.willShow()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.18
             panel.animator().alphaValue = 1
@@ -273,9 +312,10 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     /// Opens on the shelf called `name`, e.g. chosen in the menu bar menu.
+    /// Chosen first, so the panel comes down showing it.
     func open(shelfNamed name: String, reason: String) {
-        open(reason: reason)
         stash.select(shelfNamed: name)
+        open(reason: reason)
     }
 
     /// Opens with the keyboard in Notes, on the note you had open last.
@@ -297,8 +337,16 @@ final class PanelController: NSObject, NSWindowDelegate {
         stopWatchingClicks()
         stash.willHide()
         notes.willHide()
+        slides += 1
+        // Under the menu bar with Reduce Motion on, it goes at once.
+        if Motion.isReduced, !isOut {
+            panel.alphaValue = 0
+            finishClosing()
+            Log.info("Panel closed (\(reason))")
+            return
+        }
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.15
+            context.duration = isOut ? 0.15 : 0.12
             // A window fades where it is; the panel slides back under the menu bar.
             if !isOut { panel.animator().setFrame(PanelGeometry.hiddenFrame(for: panel.frame), display: true) }
             panel.animator().alphaValue = 0
@@ -379,7 +427,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// Becomes a window a little below where it was, at the same size.
     private func takeOut() {
         guard isOpen, !isOut, let screen = panel.screen else { return }
-        stash.closePreview()
+        stash.closePreview(animated: false)
         let scale = UIScale.factor, frame = panelFrame
         let out = PanelGeometry.outFrame(size: CGSize(width: frame.width / scale, height: frame.height / scale),
                                          topLeft: CGPoint(x: frame.minX, y: frame.maxY - PanelGeometry.takenOutDrop),
@@ -400,7 +448,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// Back under the menu bar of the screen it's on, still open.
     private func putBack() {
         guard isOut, let screen = panel.screen ?? NSScreen.main else { return }
-        stash.closePreview()
+        stash.closePreview(animated: false)
         isOut = false
         applyMode()
         openDisplay = screen.displayID
@@ -521,7 +569,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private func drag(_ edge: PanelGeometry.Edge, by delta: CGFloat) {
         guard let screen = panel.screen else { return }
-        stash.closePreview()
+        stash.closePreview(animated: false)
         let resized: CGRect
         if isOut {
             resized = PanelGeometry.resizedOut(panelFrame, edge: edge, by: delta, scale: UIScale.factor,
@@ -584,7 +632,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// stay above every other window.
     @objc private func togglePin() {
         if isOut {
-            stash.closePreview()  // shown for the old level and Spaces
+            stash.closePreview(animated: false)  // shown for the old level and Spaces
             isOnTop.toggle()
             applyMode()
             if isOnTop { panel.orderFrontRegardless() }

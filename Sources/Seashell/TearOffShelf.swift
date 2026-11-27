@@ -438,6 +438,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
 
     func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
                         willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
+        if indexPaths.count > 1 { session.draggingFormation = .pile }  // as Finder does
         ItemActions.startDownloading(indexPaths.map { items[$0.item] })
     }
 
@@ -468,18 +469,38 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         selectedItems.forEach { NSWorkspace.shared.open($0.url) }
     }
 
+    /// The preview grows out of its item's tile, and shrinks back into it.
     private func togglePreview() {
         if preview.isShowing {
-            preview.hide()
+            closePreview()
         } else if let item = selectedItems.first, let screen = window.screen {
-            preview.show(item.url, below: window, in: screen.visibleFrame)
+            preview.show(item.url, below: window, in: screen.visibleFrame, from: tileRect(for: item.url))
         }
+    }
+
+    /// Into its item's tile, or fading if that's gone.
+    private func closePreview() {
+        preview.close(into: preview.url.flatMap(tileRect(for:)))
+    }
+
+    /// Where the tile for the item at `url` is on screen, if it's in view.
+    private func tileRect(for url: URL) -> NSRect? {
+        items.firstIndex { $0.url == url }.flatMap(grid.screenRect(ofItemAt:))
+    }
+
+    /// ⌘C or Copy: onto the clipboard, and each tile shows it.
+    private func copySelection() {
+        let selection = selectedItems
+        guard !selection.isEmpty else { return }
+        ItemActions.copy(selection)
+        grid.showCopied(grid.selectionIndexPaths)
     }
 
     private func itemMenu() -> NSMenu {
         ItemActions.menu(for: selectedItems, note: { [weak self] in self?.note($0) }, ItemActions.MenuHandlers(
             open: { [weak self] in self?.openSelection() },
             quickLook: { [weak self] in self?.togglePreview() },
+            copy: { [weak self] in self?.copySelection() },
             paste: { [weak self] in self?.paste() },
             rename: { [weak self] item in
                 guard let self else { return }
@@ -545,7 +566,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         window.delegate = self
         window.onEscape = { [weak self] in
             guard let self, self.preview.isShowing else { return }
-            self.preview.hide()
+            self.closePreview()
         }
 
         let background = NSVisualEffectView()
@@ -571,7 +592,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         grid.onOpen = { [weak self] in self?.openSelection() }
         grid.onDelete = { [weak self] in self?.deleteSelection() }
         grid.onTogglePreview = { [weak self] in self?.togglePreview() }
-        grid.onCopy = { [weak self] in self.map { ItemActions.copy($0.selectedItems) } }
+        grid.onCopy = { [weak self] in self?.copySelection() }
         grid.onPaste = { [weak self] in self?.paste() }
         grid.onUndo = { [weak self] in self?.undo() }
         grid.contextMenu = { [weak self] in self?.itemMenu() }

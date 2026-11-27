@@ -45,8 +45,12 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
     nonisolated func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                                  range editedRange: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
+        Self.styleToDos(in: textStorage, lines: (textStorage.string as NSString).lineRange(for: editedRange))
+    }
+
+    /// Done to-dos among whole `lines` grey and struck through, the rest as usual.
+    nonisolated private static func styleToDos(in textStorage: NSTextStorage, lines: NSRange) {
         let text = textStorage.string
-        let lines = (text as NSString).lineRange(for: editedRange)
         textStorage.removeAttribute(.strikethroughStyle, range: lines)
         textStorage.addAttribute(.foregroundColor, value: NSColor.textColor, range: lines)
         for item in Checklist.items(in: text, range: lines) where item.isDone {
@@ -65,10 +69,111 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
             isTickingByClick = true
             apply(Checklist.toggle(item))
             isTickingByClick = false
-            if !item.isDone { onTick?(Checklist.items(in: string).allSatisfy(\.isDone)) }
+            if !item.isDone {
+                let allDone = Checklist.items(in: string).allSatisfy(\.isDone)
+                drawStrike(through: item)
+                if allDone { sendPearls(from: item) }
+                onTick?(allDone)
+            }
             return
         }
         super.mouseDown(with: event)
+    }
+
+    // MARK: Ticking, shown
+
+    /// A to-do ticked with a click: its line is drawn through it left to
+    /// right, then the text's own takes over. Ticked any other way (typing
+    /// `- [x]`, a note opening), or with Reduce Motion on, it's there at once.
+    private func drawStrike(through item: Checklist.Item) {
+        guard !Motion.isReduced, item.words.length > 0, let layer, let storage = textStorage,
+              NSMaxRange(item.words) <= storage.length else { return }
+        let font = storage.attribute(.font, at: item.words.location, effectiveRange: nil) as? NSFont ?? self.font ?? .systemFont(ofSize: 13)
+        let path = CGMutablePath()
+        for line in lineRects(of: item.words) {
+            // Where AppKit draws it: half the x-height above the baseline.
+            let y = line.maxY - (-font.descender).rounded() - font.xHeight / 2
+            path.move(to: Motion.layerPoint(NSPoint(x: line.minX, y: y), in: self))
+            path.addLine(to: Motion.layerPoint(NSPoint(x: line.maxX, y: y), in: self))
+        }
+        guard !path.isEmpty else { return }
+        storage.removeAttribute(.strikethroughStyle, range: item.words)
+        let stroke = CAShapeLayer()
+        stroke.frame = layer.bounds
+        stroke.path = path
+        stroke.fillColor = nil
+        stroke.lineWidth = max(1, font.underlineThickness)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            stroke.strokeColor = NSColor.secondaryLabelColor.cgColor
+        }
+        stroke.zPosition = 1
+        layer.addSublayer(stroke)
+        let draw = CABasicAnimation(keyPath: "strokeEnd")
+        draw.fromValue = 0
+        draw.toValue = 1
+        draw.duration = 0.25
+        draw.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                stroke.removeFromSuperlayer()
+                // The text's own line, wherever the to-dos are by now.
+                guard let storage = self?.textStorage else { return }
+                Self.styleToDos(in: storage, lines: NSRange(location: 0, length: storage.length))
+            }
+        }
+        stroke.add(draw, forKey: "draw")
+        CATransaction.commit()
+    }
+
+    /// The last to-do ticked: three tiny pearls float up from its box.
+    private func sendPearls(from item: Checklist.Item) {
+        guard !Motion.isReduced, let layer, let box = lineRects(of: item.box).first else { return }
+        let start = Motion.layerPoint(NSPoint(x: box.midX, y: box.midY), in: self)
+        let up: CGFloat = layer.contentsAreFlipped() ? -1 : 1
+        let scale = window?.backingScaleFactor ?? 2
+        for (index, drift) in [CGFloat(-6), 0, 6].enumerated() {
+            let pearl = PearlLayer()
+            pearl.side = 5
+            pearl.setScale(scale)
+            pearl.position = start
+            pearl.opacity = 0
+            pearl.zPosition = 1
+            layer.addSublayer(pearl)
+            let rise = CABasicAnimation(keyPath: "position")
+            rise.fromValue = NSValue(point: start)
+            rise.toValue = NSValue(point: CGPoint(x: start.x + drift, y: start.y + 30 * up))
+            rise.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0, 1, 1, 0]
+            fade.keyTimes = [0, 0.15, 0.6, 1]
+            let group = CAAnimationGroup()
+            group.animations = [rise, fade]
+            group.duration = 0.7
+            group.beginTime = CACurrentMediaTime() + Double(index) * 0.07
+            group.fillMode = .backwards
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { pearl.removeFromSuperlayer() }
+            pearl.add(group, forKey: "float")
+            CATransaction.commit()
+        }
+    }
+
+    /// The text in `range`, one rect per line it's laid out on (view coordinates).
+    private func lineRects(of range: NSRange) -> [NSRect] {
+        guard let window else { return [] }
+        var rects: [NSRect] = []
+        var rest = range
+        while rest.length > 0 {
+            var covered = NSRange()
+            let onScreen = firstRect(forCharacterRange: rest, actualRange: &covered)
+            guard covered.length > 0, onScreen != .zero else { break }
+            rects.append(convert(window.convertFromScreen(onScreen), from: nil))
+            let end = NSMaxRange(covered)
+            guard end > rest.location else { break }
+            rest = NSRange(location: end, length: NSMaxRange(rest) - end)
+        }
+        return rects
     }
 
     /// The to-do whose marker is under the pointer. Checked against where the

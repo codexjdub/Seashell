@@ -312,6 +312,7 @@ final class GrabShelf: NSObject, NSCollectionViewDataSource, NSCollectionViewDel
     func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
                         willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
         isDragging = true
+        if indexPaths.count > 1 { session.draggingFormation = .pile }  // as Finder does
         let names = indexPaths.sorted().map { items[$0.item].name }.joined(separator: ", ")
         Log.info("Grab shelf: dragging out \(names)")
         ItemActions.startDownloading(indexPaths.map { items[$0.item] })

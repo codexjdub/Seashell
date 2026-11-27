@@ -29,11 +29,24 @@ final class StashPanelController: NSViewController {
     /// Shelf tabs and the + button, wrapping onto more rows when they don't fit.
     private let tabs = FlowView()
     private let layout = NSCollectionViewFlowLayout()
-    private let emptyLabel = PassThroughLabel(labelWithString: "Drop files here, or shake while dragging.")
+    /// An empty shelf: the shell from the panel's edge, faded, above a hint
+    /// that changes each time an empty shelf comes into view.
+    private let emptyLabel = PassThroughLabel(wrappingLabelWithString: "")
+    private let emptyShell = PassThroughImageView()
+    private var emptyShellSize: [NSLayoutConstraint] = []
+    private var hints = EmptyShelfHints()
+    /// A hint has been shown, so the next empty shelf in view gets the next one.
+    private var shownHint = false
+    private let undoPill = UndoPill()
     private var currentShelfName = SeashellFolders.defaultShelfName
     /// The shown shelf was renamed since the grid was last refreshed.
     private var currentShelfRenamed = false
+    /// Another shelf is being shown: its tiles don't spring in.
+    private var isSwitchingShelf = false
     private var items: [StashItem] = []
+    /// The names of the current shelf's items that are new since the panel
+    /// was last open: they get a pearl.
+    private var arrivedHere: Set<String> = []
     /// The items in the current drag out of the grid. Text and links go on the
     /// pasteboard as content, not file URLs, so moving to a tab needs these.
     private var draggedURLs: [URL] = []
@@ -96,7 +109,7 @@ final class StashPanelController: NSViewController {
         grid.onDelete = { [weak self] in self?.deleteSelection() }
         grid.contextMenu = { [weak self] in self?.itemMenu() }
         grid.onTogglePreview = { [weak self] in self?.togglePreview() }
-        grid.onCopy = { [weak self] in self.map { ItemActions.copy($0.selectedItems) } }
+        grid.onCopy = { [weak self] in self?.copySelection() }
         grid.onPaste = { [weak self] in self?.pasteIntoShelf() }
         grid.onUndo = { [weak self] in self?.undo() }
 
@@ -107,11 +120,21 @@ final class StashPanelController: NSViewController {
         scroll.autohidesScrollers = true
 
         emptyLabel.textColor = .secondaryLabelColor
+        emptyLabel.alignment = .center
+        emptyLabel.maximumNumberOfLines = 2
+        emptyLabel.stringValue = hints.current
+        emptyShell.image = Seal.picture
+        emptyShell.imageScaling = .scaleProportionallyUpOrDown
+        emptyShell.alphaValue = 0.3
+        emptyShell.setAccessibilityElement(false)
+        emptyShellSize = [emptyShell.widthAnchor.constraint(equalToConstant: UIScale.pt(48)),
+                          emptyShell.heightAnchor.constraint(equalToConstant: UIScale.pt(48))]
 
-        for subview in [header, scroll, emptyLabel] {
+        for subview in [header, scroll, emptyShell, emptyLabel] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(subview)
         }
+        undoPill.place(in: root, over: scroll, inset: 10)
         // Rows as tall as Notes' header, so the first row and Notes' header
         // sit on one center line.
         NSLayoutConstraint.activate([
@@ -122,9 +145,12 @@ final class StashPanelController: NSViewController {
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
             scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+            // The shell and the hint together, centered.
+            emptyShell.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
+            emptyShell.bottomAnchor.constraint(equalTo: scroll.centerYAnchor, constant: 4),
             emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
-        ])
+            emptyLabel.topAnchor.constraint(equalTo: emptyShell.bottomAnchor, constant: 6),
+        ] + emptyShellSize)
         view = root
         observeChanges { [weak self] in self?.refresh() }
         observeChanges { [weak self] in self?.applyTextSize() }
@@ -134,6 +160,7 @@ final class StashPanelController: NSViewController {
     private func applyTextSize() {
         _ = TextSizeSetting.shared.size
         emptyLabel.font = UIScale.font(14)
+        emptyShellSize.forEach { $0.constant = UIScale.pt(48) }
         tabs.rowHeight = UIScale.pt(28)
         tabButtons.forEach { $0.font = UIScale.font(13) }
         tabs.needsLayout = true
@@ -142,8 +169,35 @@ final class StashPanelController: NSViewController {
         grid.reloadData()
     }
 
+    /// The panel is opening: pearls on what's new grow in once it's down,
+    /// and an empty shelf shows its next hint.
+    func willShow() {
+        if items.isEmpty { emptyShelfCameIntoView() }
+        guard !arrivedHere.isEmpty else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard let self else { return }
+            grid.visibleItems().forEach { ($0 as? StashItemCell)?.popPearl() }
+        }
+    }
+
+    /// A long hint wraps rather than running past a narrow shelf.
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        let width = max(120, (grid.enclosingScrollView?.frame.width ?? 300) - 40)
+        if emptyLabel.preferredMaxLayoutWidth != width { emptyLabel.preferredMaxLayoutWidth = width }
+    }
+
     func willHide() {
-        closePreview()
+        closePreview(animated: false)
+        undoPill.hide(animated: false)
+    }
+
+    /// Each time an empty shelf comes into view, a new hint (the first one, the first time).
+    private func emptyShelfCameIntoView() {
+        if shownHint { hints.advance() }
+        shownHint = true
+        emptyLabel.stringValue = hints.current
     }
 
     // MARK: Preview
@@ -155,16 +209,26 @@ final class StashPanelController: NSViewController {
         }
         guard let item = selectedItems.first, let window = grid.window, let screen = window.screen else { return }
         note("preview of \(item.name)")
-        preview.show(item.url, below: window, in: screen.visibleFrame)
+        preview.show(item.url, below: window, in: screen.visibleFrame, from: tileRect(for: item.url))
     }
 
-    /// Closes the preview if it's open; true if it was.
+    /// Closes the preview if it's open; true if it was. Animated, it shrinks
+    /// back into its item's tile, or fades if the tile is gone.
     @discardableResult
-    func closePreview() -> Bool {
+    func closePreview(animated: Bool = true) -> Bool {
         guard preview.isShowing else { return false }
         note("preview closed")
-        preview.hide()
+        if animated {
+            preview.close(into: preview.url.flatMap(tileRect(for:)))
+        } else {
+            preview.hide()
+        }
         return true
+    }
+
+    /// Where the tile for the item at `url` is on screen, if it's in view.
+    private func tileRect(for url: URL) -> NSRect? {
+        items.firstIndex { $0.url == url }.flatMap(grid.screenRect(ofItemAt:))
     }
 
     /// An open preview follows the selection, e.g. with the arrow keys.
@@ -189,13 +253,28 @@ final class StashPanelController: NSViewController {
         updateTabs(for: shelves)
 
         let newItems = currentShelf.map { store.items(in: $0) } ?? []
-        emptyLabel.isHidden = !newItems.isEmpty
+        let empty = newItems.isEmpty
+        if empty, emptyLabel.isHidden, view.window?.isVisible == true { emptyShelfCameIntoView() }
+        emptyLabel.isHidden = !empty
+        emptyShell.isHidden = !empty
+        let arrived = store.arrivals[currentShelfName] ?? []
         let renamed = currentShelfRenamed
         currentShelfRenamed = false
-        guard newItems != items else { return }
+        guard newItems != items else {
+            // Only what's new changed: the pearls, on the tiles as they are.
+            if arrived != arrivedHere {
+                arrivedHere = arrived
+                for case let cell as StashItemCell in grid.visibleItems() {
+                    guard let index = grid.indexPath(for: cell)?.item, items.indices.contains(index) else { continue }
+                    cell.isNew = arrived.contains(items[index].name)
+                }
+            }
+            return
+        }
         let old = items
         items = newItems
-        grid.reload(showing: items, after: old, byName: renamed)
+        arrivedHere = arrived
+        grid.reload(showing: items, after: old, byName: renamed, landing: !isSwitchingShelf)
     }
 
     /// Shows the shelf called `name`, if there is one.
@@ -205,10 +284,18 @@ final class StashPanelController: NSViewController {
     }
 
     private func show(shelfNamed name: String) {
+        // Another shelf: the last one's empty state goes, so an empty one
+        // coming into view gets the next hint. The same one again keeps its hint.
+        if name != currentShelfName {
+            emptyLabel.isHidden = true
+            emptyShell.isHidden = true
+        }
         currentShelfName = name
         items = []
         grid.reloadData()
+        isSwitchingShelf = true
         refresh()
+        isSwitchingShelf = false
     }
 
     // MARK: Tabs
@@ -327,6 +414,7 @@ final class StashPanelController: NSViewController {
     private func drop(_ info: any NSDraggingInfo, onto shelf: Shelf) -> Bool {
         guard info.draggingSource is StashGridView else {
             note("drop from another app onto tab “\(shelf.name)”")
+            undoPill.hide()  // ⌘Z would take back this drop now
             let accepted = dropper.accept(info, into: shelf.url)
             if accepted { onShelfDrop?() }
             return accepted
@@ -341,7 +429,8 @@ final class StashPanelController: NSViewController {
         return !urls.isEmpty
     }
 
-    /// Moves items onto another shelf, as one step for ⌘Z.
+    /// Moves items onto another shelf, as one step for ⌘Z, and says so on
+    /// the pill, with Undo.
     private func move(_ urls: [URL], to destination: URL) {
         guard !urls.isEmpty else { return }
         let mover = self.mover
@@ -350,14 +439,24 @@ final class StashPanelController: NSViewController {
         Task {
             defer { step.landed() }
             let results = await Task.detached { mover.move(urls, toShelf: destination) }.value
+            var moved: [String] = []
             for (url, result) in zip(urls, results) {
                 switch result {
-                case .success(let moved): step.record(.movedBetweenShelves(moved, from: url))
+                case .success(let item):
+                    step.record(.movedBetweenShelves(item, from: url))
+                    moved.append(url.lastPathComponent)
                 case .failure(let error): Alerts.showError("Couldn’t move “\(url.lastPathComponent)”", error)
                 }
             }
             store.reload(around: urls + [destination])
+            showOnPill(.moved(toShelf: destination.lastPathComponent), names: moved)
         }
+    }
+
+    /// Says what was done to the items called `names`, with Undo (as ⌘Z).
+    private func showOnPill(_ action: UndoPillText.Action, names: [String]) {
+        guard let text = UndoPillText.text(for: action, names: names) else { return }
+        undoPill.show(text) { [weak self] in self?.undo() }
     }
 
     // MARK: Item actions
@@ -372,6 +471,7 @@ final class StashPanelController: NSViewController {
         return ItemActions.menu(for: selection, note: { [weak self] in self?.note($0) }, ItemActions.MenuHandlers(
             open: { [weak self] in self?.openSelection() },
             quickLook: { [weak self] in self?.togglePreview() },
+            copy: { [weak self] in self?.copySelection() },
             paste: { [weak self] in self?.pasteIntoShelf() },
             rename: { [weak self] item in
                 guard let self else { return }
@@ -388,9 +488,18 @@ final class StashPanelController: NSViewController {
         selectedItems.forEach { NSWorkspace.shared.open($0.url) }
     }
 
+    /// ⌘C or Copy: onto the clipboard, and each tile shows it.
+    private func copySelection() {
+        let selection = selectedItems
+        guard !selection.isEmpty else { return }
+        ItemActions.copy(selection)
+        grid.showCopied(grid.selectionIndexPaths)
+    }
+
     private func pasteIntoShelf() {
         guard let shelf = currentShelf else { return }
         note("Paste into “\(shelf.name)”")
+        undoPill.hide()  // ⌘Z would take back this paste now
         if dropper.paste(into: shelf.url) {
             SealView.react(.catchDrop, in: view.window)
         } else {
@@ -401,6 +510,7 @@ final class StashPanelController: NSViewController {
     /// ⌘Z: the latest drop, paste or move between shelves goes back.
     private func undo() {
         note("Undo")
+        undoPill.hide()
         Task {
             if await dropper.undoLast() {
                 store.reload(around: nil)
@@ -441,8 +551,9 @@ extension StashPanelController: NSCollectionViewDataSource, NSCollectionViewDele
 
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let cell = collectionView.makeItem(withIdentifier: StashItemCell.identifier, for: indexPath)
-        (cell as? StashItemCell)?.configure(with: items[indexPath.item], thumbnails: .shared,
-                                                scale: collectionView.window?.backingScaleFactor ?? 2)
+        let item = items[indexPath.item]
+        (cell as? StashItemCell)?.configure(with: item, thumbnails: .shared, scale: collectionView.window?.backingScaleFactor ?? 2,
+                                                isNew: arrivedHere.contains(item.name))
         return cell
     }
 
@@ -467,6 +578,7 @@ extension StashPanelController: NSCollectionViewDataSource, NSCollectionViewDele
     func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
                         willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
         draggedURLs = indexPaths.sorted().map { items[$0.item].url }
+        if indexPaths.count > 1 { session.draggingFormation = .pile }  // as Finder does
         let kinds = indexPaths.sorted().map { "\(items[$0.item].kind)" }.joined(separator: ", ")
         note("dragging out \(count(indexPaths.count)) (\(kinds))")
         ItemActions.startDownloading(indexPaths.map { items[$0.item] })
@@ -495,6 +607,7 @@ extension StashPanelController: NSCollectionViewDataSource, NSCollectionViewDele
                         indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
         guard let shelf = currentShelf else { return false }
         note("drop from another app into “\(shelf.name)”")
+        undoPill.hide()  // ⌘Z would take back this drop now
         let accepted = dropper.accept(draggingInfo, into: shelf.url)
         if accepted { onShelfDrop?() }
         return accepted
@@ -549,6 +662,7 @@ final class ShelfTabButton: NSButton, NSDraggingSource {
     init(shelf: Shelf, target: AnyObject, action: Selector) {
         self.shelf = shelf
         super.init(frame: .zero)
+        wantsLayer = true  // to bob
         cell = SelectedStaysBlueCell(textCell: shelf.name)
         title = shelf.name
         self.target = target
@@ -648,7 +762,22 @@ final class ShelfTabButton: NSButton, NSDraggingSource {
             onReorder?(name, after)
             return true
         }
-        return onDrop?(sender) ?? false
+        let taken = onDrop?(sender) ?? false
+        if taken { bob() }
+        return taken
+    }
+
+    /// Something landed on this tab's shelf: it bobs up once and settles.
+    private func bob() {
+        guard !Motion.isReduced, let layer else { return }
+        let bob = CAKeyframeAnimation(keyPath: "transform.translation.y")
+        bob.values = [0, 5, -1, 0].map { $0 * Motion.upward(for: layer) }
+        bob.keyTimes = [0, 0.35, 0.7, 1]
+        bob.duration = 0.4
+        bob.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeInEaseOut),
+                               CAMediaTimingFunction(name: .easeInEaseOut)]
+        bob.isAdditive = true
+        layer.add(bob, forKey: "bob")
     }
 
     /// A line on the side where a dragged tab would land.
@@ -670,6 +799,11 @@ final class PassThroughLabel: NSTextField {
     override func accessibilityValue() -> String? {
         spokenText ?? super.accessibilityValue()
     }
+}
+
+/// A picture that lets clicks and drops through to whatever is underneath.
+final class PassThroughImageView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// Runs `apply` now, and again whenever an @Observable value it read changes.

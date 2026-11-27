@@ -30,13 +30,40 @@ final class StashGridView: NSCollectionView {
     /// Reloads to show `items`, keeping selected whichever items were selected
     /// before (`old`, what it showed until now): reloading clears the selection.
     /// `byName`: the shelf itself was just renamed, so its items have moved to
-    /// a folder of another name.
-    func reload(showing items: [StashItem], after old: [StashItem], byName: Bool = false) {
+    /// a folder of another name. `landing`: tiles for items that weren't in
+    /// `old` spring in, if the grid is on screen (not for another shelf shown).
+    func reload(showing items: [StashItem], after old: [StashItem], byName: Bool = false, landing: Bool = true) {
         let key: (StashItem) -> String = byName ? { $0.name } : { $0.url.path(percentEncoded: false) }
         let selected = Set(selectionIndexPaths.compactMap { old.indices.contains($0.item) ? key(old[$0.item]) : nil })
         reloadData()
         let again = items.indices.filter { selected.contains(key(items[$0])) }.map { IndexPath(item: $0, section: 0) }
         selectItems(at: Set(again), scrollPosition: [])
+
+        guard landing, window?.isVisible == true, !Motion.isReduced else { return }
+        let before = Set(old.map(key))
+        let arrived = items.indices.filter { !before.contains(key(items[$0])) }
+        guard !arrived.isEmpty else { return }
+        layoutSubtreeIfNeeded()  // makes the tiles now, to animate
+        for index in arrived {
+            (item(at: IndexPath(item: index, section: 0)) as? StashItemCell)?.land()
+        }
+    }
+
+    /// Copied: each of these tiles sends out a ring, and "Copied" shows above
+    /// the first one in view.
+    func showCopied(_ indexPaths: Set<IndexPath>) {
+        let cells = indexPaths.sorted().compactMap { item(at: $0) as? StashItemCell }
+            .filter { visibleRect.intersects($0.view.frame) }
+        cells.forEach { $0.sendRing() }
+        guard let first = cells.first else { return }
+        CopiedTag.show(above: first.view.frame, in: self)
+    }
+
+    /// Where the tile for item `index` is on screen, if it's in view.
+    func screenRect(ofItemAt index: Int) -> NSRect? {
+        guard let window, let tile = item(at: IndexPath(item: index, section: 0))?.view.frame,
+              visibleRect.intersects(tile) else { return nil }
+        return window.convertToScreen(convert(tile, to: nil))
     }
 
     /// The grab shelf is never the key window: the first click must start a drag.
@@ -166,9 +193,14 @@ final class StashItemCell: NSCollectionViewItem {
     private let linkSite = PassThroughLabel(labelWithString: "")
 
     private let cloudBadge = NSImageView()
+    /// Arrived from another Mac, an iPhone or Finder since the panel was last open.
+    private let pearl = PearlView()
+    /// The shadow under a tile lifted by the pointer, outside it only.
+    private let liftShadow = CALayer()
     private var shownURL: URL?
     private var iconWidth: NSLayoutConstraint?
     private var iconHeight: NSLayoutConstraint?
+    private var pearlSize: [NSLayoutConstraint] = []
 
     override func loadView() {
         let view = NSView()
@@ -201,10 +233,18 @@ final class StashItemCell: NSCollectionViewItem {
 
         cloudBadge.image = NSImage(systemSymbolName: "icloud.and.arrow.down", accessibilityDescription: "In iCloud only")
         cloudBadge.contentTintColor = .secondaryLabelColor
+        pearl.isHidden = true
+
+        liftShadow.shadowColor = NSColor.black.cgColor
+        liftShadow.shadowOpacity = 0
+        liftShadow.shadowRadius = 5
+        view.layer?.insertSublayer(liftShadow, at: 0)
 
         Self.add([noteText], to: noteCard)
         Self.add([linkSymbol, linkTitle, linkSite], to: linkCard)
-        Self.add([icon, name, noteCard, linkCard, cloudBadge], to: view)
+        // The pearl top left: the cloud badge has the top right.
+        Self.add([icon, name, noteCard, linkCard, cloudBadge, pearl], to: view)
+        pearlSize = [pearl.widthAnchor.constraint(equalToConstant: 10), pearl.heightAnchor.constraint(equalToConstant: 10)]
         let iconWidth = icon.widthAnchor.constraint(equalToConstant: Self.iconSize)
         let iconHeight = icon.heightAnchor.constraint(equalToConstant: Self.iconSize)
         self.iconWidth = iconWidth
@@ -246,7 +286,10 @@ final class StashItemCell: NSCollectionViewItem {
             cloudBadge.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
             cloudBadge.widthAnchor.constraint(equalToConstant: 16),
             cloudBadge.heightAnchor.constraint(equalToConstant: 16),
-        ])
+
+            pearl.topAnchor.constraint(equalTo: view.topAnchor, constant: 3),
+            pearl.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 3),
+        ] + pearlSize)
         self.view = view
         imageView = icon
         textField = name
@@ -256,19 +299,113 @@ final class StashItemCell: NSCollectionViewItem {
         didSet { updateBackground() }
     }
 
-    /// Under the pointer (the grid keeps it): a faint grey, alike in Light and Dark Mode.
+    /// Under the pointer (the grid keeps it): a faint grey, alike in Light and
+    /// Dark Mode, and lifted a little toward you, unless Reduce Motion is on.
     var isHovered = false {
         didSet { if isHovered != oldValue { updateBackground() } }
+    }
+
+    /// Shows the pearl for something new; `isNew` as configured.
+    var isNew = false {
+        didSet { pearl.isHidden = !isNew }
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         isHovered = false
+        updateLift(animated: false)
+        view.layer?.removeAnimation(forKey: "land")
     }
 
     private func updateBackground() {
         view.layer?.backgroundColor = isSelected ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.35).cgColor
             : isHovered ? NSColor(white: 0.5, alpha: 0.14).cgColor : nil
+        updateLift(animated: true)
+    }
+
+    /// Hovered: 2 pt up, 4% bigger, with a soft shadow below.
+    private func updateLift(animated: Bool) {
+        guard let layer = view.layer else { return }
+        let lifted = isHovered && !Motion.isReduced
+        if lifted {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let bounds = layer.bounds
+            let outline = CGPath(roundedRect: bounds, cornerWidth: 8, cornerHeight: 8, transform: nil)
+            liftShadow.frame = bounds
+            liftShadow.shadowPath = outline
+            liftShadow.shadowOffset = CGSize(width: 0, height: -2 * Motion.upward(for: liftShadow))
+            // Only outside the tile: inside, it would darken what's on it.
+            let outside = CAShapeLayer()
+            let around = CGMutablePath()
+            around.addRect(bounds.insetBy(dx: -16, dy: -16))
+            around.addPath(outline)
+            outside.path = around
+            outside.fillRule = .evenOdd
+            liftShadow.mask = outside
+            CATransaction.commit()
+        }
+        Motion.ease(layer, "transform", to: NSValue(caTransform3D: lifted ? Motion.transform(for: layer, scale: 1.04, rise: 2)
+                                                                      : CATransform3DIdentity), animated: animated)
+        Motion.ease(liftShadow, "shadowOpacity", to: Float(lifted ? 0.22 : 0), animated: animated)
+    }
+
+    /// Springs in: from 60% to a little past full size and back, fading in.
+    func land() {
+        guard let layer = view.layer else { return }
+        let grow = CAKeyframeAnimation(keyPath: "transform")
+        grow.values = [0.6, 1.05, 0.985, 1].map { NSValue(caTransform3D: Motion.transform(for: layer, scale: $0)) }
+        grow.keyTimes = [0, 0.55, 0.8, 1]
+        grow.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeInEaseOut),
+                                CAMediaTimingFunction(name: .easeInEaseOut)]
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.12
+        let group = CAAnimationGroup()
+        group.animations = [grow, fade]
+        group.duration = 0.34
+        layer.add(group, forKey: "land")
+    }
+
+    /// One ring in the accent color, out from the tile and fading; with
+    /// Reduce Motion on, an outline that fades where it is.
+    func sendRing() {
+        guard let layer = view.layer else { return }
+        let ring = CAShapeLayer()
+        ring.frame = layer.bounds
+        ring.path = CGPath(roundedRect: layer.bounds, cornerWidth: 8, cornerHeight: 8, transform: nil)
+        ring.fillColor = nil
+        ring.lineWidth = 2
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            ring.strokeColor = NSColor.controlAccentColor.cgColor
+        }
+        ring.opacity = 0
+        layer.addSublayer(ring)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        var animations: [CAAnimation] = [fade]
+        if !Motion.isReduced {
+            let grow = CABasicAnimation(keyPath: "transform.scale")
+            grow.fromValue = 1
+            grow.toValue = 1.14
+            animations.append(grow)
+        }
+        let group = CAAnimationGroup()
+        group.animations = animations
+        group.duration = Motion.isReduced ? 0.6 : 0.5
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { ring.removeFromSuperlayer() }
+        ring.add(group, forKey: "ring")
+        CATransaction.commit()
+    }
+
+    /// The pearl grows in, as the panel opens.
+    func popPearl() {
+        guard isNew else { return }
+        pearl.pearl.pop()
     }
 
     /// Fonts and sizes for the current text size; tiles are reconfigured when it changes.
@@ -278,6 +415,7 @@ final class StashItemCell: NSCollectionViewItem {
         iconHeight?.constant = Self.iconSize
         name.font = UIScale.font(12)
         name.preferredMaxLayoutWidth = tile.width - 8
+        pearlSize.forEach { $0.constant = UIScale.pt(10) }
         noteText.font = UIScale.font(13)  // same as the note editor
         noteText.preferredMaxLayoutWidth = tile.width - 22  // card inset 10, padding 12
         linkSymbol.symbolConfiguration = .init(pointSize: UIScale.pt(18), weight: .medium)
@@ -287,9 +425,11 @@ final class StashItemCell: NSCollectionViewItem {
     }
 
     /// `scale`: the backing scale of the screen the grid is on, for thumbnails.
-    func configure(with item: StashItem, thumbnails: ThumbnailLoader, scale: CGFloat) {
+    /// `isNew`: it arrived since the panel was last open (the panel only).
+    func configure(with item: StashItem, thumbnails: ThumbnailLoader, scale: CGFloat, isNew: Bool = false) {
         applyTextSize()
         shownURL = item.url
+        self.isNew = isNew
         let cloudOnly = item.cloud == .cloudOnly
         cloudBadge.isHidden = !cloudOnly
         let title = item.url.deletingPathExtension().lastPathComponent
@@ -408,6 +548,68 @@ final class StashItemCell: NSCollectionViewItem {
             subview.translatesAutoresizingMaskIntoConstraints = false
             parent.addSubview(subview)
         }
+    }
+}
+
+/// "Copied", in a small accent-colored tag above a tile: it rises a little
+/// and fades. With Reduce Motion on, it shows and goes where it is.
+@MainActor
+final class CopiedTag: NSView {
+    private let label = NSTextField(labelWithString: "Copied")
+
+    private init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        label.font = UIScale.font(11, weight: .semibold)
+        label.textColor = .white
+        label.sizeToFit()
+        addSubview(label)
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        layer?.cornerRadius = bounds.height / 2
+    }
+
+    /// Over the tile at `tile` (in `grid`'s coordinates), or just inside its
+    /// top if the row above is out of view.
+    static func show(above tile: NSRect, in grid: NSView) {
+        let tag = CopiedTag()
+        let text = tag.label.frame.size
+        let size = NSSize(width: (text.width + 14).rounded(), height: (text.height + 4).rounded())
+        tag.label.frame.origin = NSPoint(x: ((size.width - text.width) / 2).rounded(), y: ((size.height - text.height) / 2).rounded())
+        // The grid is flipped: smaller y is higher up.
+        var y = tile.minY - size.height - 2
+        if y < grid.visibleRect.minY + 2 { y = tile.minY + 4 }
+        tag.frame = NSRect(origin: NSPoint(x: (tile.midX - size.width / 2).rounded(), y: y), size: size)
+        tag.alphaValue = 0
+        grid.addSubview(tag)
+        let rise: CGFloat = Motion.isReduced ? 0 : 6
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.15
+            tag.animator().alphaValue = 1
+        })
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 1.1
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            tag.animator().setFrameOrigin(NSPoint(x: tag.frame.minX, y: tag.frame.minY - rise))
+        }, completionHandler: {
+            MainActor.assumeIsolated {
+                NSAnimationContext.runAnimationGroup({ context in
+                    context.duration = 0.25
+                    tag.animator().alphaValue = 0
+                }, completionHandler: {
+                    MainActor.assumeIsolated { tag.removeFromSuperview() }
+                })
+            }
+        })
     }
 }
 
