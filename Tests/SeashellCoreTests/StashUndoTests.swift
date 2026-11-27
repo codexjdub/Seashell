@@ -75,6 +75,56 @@ struct StashUndoTests {
         #expect(ShelfManifest.read(in: work).order.isEmpty)
     }
 
+    @Test func putBackComesBackOntoItsShelfToBePutBackAgain() throws {
+        let mover = try folder.mover()
+        let original = try folder.file("Downloads/report.pdf", "PDF")
+        let stashed = try mover.stash(original, into: shelf)
+        let returned = try mover.putBack(stashed)
+        #expect(returned == original)
+
+        let back = try mover.undo(.putBack(returned, from: stashed))
+        #expect(back == stashed)
+        #expect(try text(stashed) == "PDF")
+        #expect(!exists(original))
+        #expect(ShelfManifest.read(in: shelf).origins["report.pdf"] == source.path(percentEncoded: false))
+        #expect(try mover.putBack(stashed) == original, "and Put Back still knows where")
+    }
+
+    @Test func putBackGetsANumberIfItsNameOnTheShelfIsTaken() throws {
+        let mover = try folder.mover()
+        let original = try folder.file("Downloads/report.pdf", "PDF")
+        let stashed = try mover.stash(original, into: shelf)
+        let returned = try mover.putBack(stashed)
+        try folder.file("Stash/Main/report.pdf", "a new one")
+
+        let back = try mover.undo(.putBack(returned, from: stashed))
+        #expect(back?.lastPathComponent == "report 2.pdf")
+        #expect(try text(stashed) == "a new one")
+    }
+
+    @Test func putBackWhoseShelfIsGoneStaysWhereItWent() throws {
+        let mover = try folder.mover()
+        let work = try folder.folder("Stash/Work")
+        let original = try folder.file("Downloads/report.pdf", "PDF")
+        let stashed = try mover.stash(original, into: work)
+        let returned = try mover.putBack(stashed)
+        try FileManager.default.removeItem(at: work)
+
+        #expect(throws: FileMoverError.self) { try mover.undo(.putBack(returned, from: stashed)) }
+        #expect(try text(returned) == "PDF")
+    }
+
+    @Test func heldForTheTrashIsLeftWhereItIs() throws {
+        let mover = try folder.mover()
+        let snippet = try mover.stash(text: "Remember the milk", into: shelf)
+
+        #expect(try mover.undo(.heldForTrash(snippet)) == snippet)
+        #expect(exists(snippet))
+        #expect(folder.names(in: try folder.folder("Trash")).isEmpty)
+        #expect(StashChange.heldForTrash(snippet).heldForTrash == snippet)
+        #expect(StashChange.added(snippet).heldForTrash == nil)
+    }
+
     @Test func somethingAlreadyGoneThrows() throws {
         let mover = try folder.mover()
         let missing = shelf.appending(path: "gone.txt")

@@ -15,6 +15,10 @@ public final class StashStore {
     /// Mac, or added in Finder. Counted from launch, on shelves already known
     /// (a shelf renamed here would otherwise arrive whole).
     public private(set) var arrivals: [String: Set<String>] = [:]
+    /// Items moved to the Trash but held back until the pill saying so goes,
+    /// so ⌘Z can keep them: still on disk, but not in `items(in:)`. As
+    /// "shelf/name"; each goes once a re-read finds its item gone.
+    public private(set) var heldForTrash: Set<String> = []
 
     @ObservationIgnored public let library: StashLibrary
     /// Called after each background re-read (a change on disk, or `reload(around:)`).
@@ -58,7 +62,23 @@ public final class StashStore {
     public var defaultShelf: Shelf? { shelves.first(where: \.isDefault) }
 
     public func items(in shelf: Shelf) -> [StashItem] {
-        itemsByShelf[shelf.name] ?? []
+        let items = itemsByShelf[shelf.name] ?? []
+        guard !heldForTrash.isEmpty else { return items }
+        return items.filter { !heldForTrash.contains(Self.heldKey(for: $0.url)) }
+    }
+
+    /// Out of sight at once, on their way to the Trash.
+    public func holdForTrash(_ urls: [URL]) {
+        heldForTrash.formUnion(urls.map(Self.heldKey))
+    }
+
+    /// Back in sight: kept (⌘Z), or the Trash refused them.
+    public func release(_ urls: [URL]) {
+        heldForTrash.subtract(urls.map(Self.heldKey))
+    }
+
+    private static func heldKey(for url: URL) -> String {
+        "\(url.deletingLastPathComponent().lastPathComponent)/\(url.lastPathComponent)"
     }
 
     /// The panel has been opened: nothing counts as new any more.
@@ -177,6 +197,10 @@ public final class StashStore {
         if newShelves != shelves { shelves = newShelves }
         if newItems != itemsByShelf { itemsByShelf = newItems }
         if newArrivals != arrivals { arrivals = newArrivals }
+        // Held items now in the Trash (or gone some other way) are forgotten.
+        let present = Set(newItems.values.joined().map { Self.heldKey(for: $0.url) })
+        let stillHeld = heldForTrash.intersection(present)
+        if stillHeld != heldForTrash { heldForTrash = stillHeld }
         vanishedByShelf = newVanished
         pruneVanishedEntries()
         // Once the new list is out, so what follows a renamed shelf finds it there.

@@ -175,20 +175,6 @@ enum ItemActions {
         return menu
     }
 
-    /// Runs a file operation on the items at `urls` off the main thread,
-    /// reports what failed, then re-reads where they were.
-    static func perform<T: Sendable>(_ verb: String, _ urls: [URL], with mover: FileMover, store: StashStore,
-                                     _ operation: @escaping @Sendable (FileMover, [URL]) -> [Result<T, any Error>]) {
-        guard !urls.isEmpty else { return }
-        Task {
-            let results = await Task.detached { operation(mover, urls) }.value
-            for (url, result) in zip(urls, results) {
-                if case .failure(let error) = result { Alerts.showError("Couldn’t \(verb) “\(url.lastPathComponent)”", error) }
-            }
-            store.reload(around: urls)
-        }
-    }
-
     /// Those of `items` only in iCloud start downloading: dragged out, the
     /// copy lands sooner; for Copy Text or Read Aloud, they can be read next time.
     static func startDownloading(_ items: [StashItem]) {

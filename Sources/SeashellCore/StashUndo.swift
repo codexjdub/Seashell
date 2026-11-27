@@ -1,7 +1,7 @@
 import Foundation
 
-/// One thing a drop, paste or move between shelves did to Stash, and so what
-/// ⌘Z does to take it back.
+/// One thing a drop, paste, move between shelves, Put Back or Move to Trash
+/// did to Stash, and so what ⌘Z does to take it back.
 public enum StashChange: Equatable, Sendable {
     /// A file or folder moved in from `from`: undo moves it back there, under its old name.
     case movedIn(URL, from: URL)
@@ -11,17 +11,31 @@ public enum StashChange: Equatable, Sendable {
     case added(URL)
     /// Moved from another shelf, where it was `from`: undo moves it back.
     case movedBetweenShelves(URL, from: URL)
+    /// Put back to the folder it came from, from `from` on its shelf: undo
+    /// moves it onto that shelf again, to be put back there another time.
+    case putBack(URL, from: URL)
+    /// Moved to the Trash, but held back on its shelf, out of sight, until the
+    /// pill saying so goes: undo keeps it there. Once it's in the Trash there's
+    /// nothing to take back.
+    case heldForTrash(URL)
 
     /// Where the item is now.
     public var item: URL {
         switch self {
-        case .movedIn(let item, _), .added(let item), .movedBetweenShelves(let item, _): item
+        case .movedIn(let item, _), .added(let item), .movedBetweenShelves(let item, _), .putBack(let item, _),
+             .heldForTrash(let item): item
         }
+    }
+
+    /// The item, if it's held back from the Trash.
+    public var heldForTrash: URL? {
+        if case .heldForTrash(let item) = self { item } else { nil }
     }
 }
 
-/// What ⌘Z can take back: the latest drops, pastes and moves between shelves,
-/// one step each, newest last. Kept only while Seashell runs.
+/// What ⌘Z can take back: the latest drops, pastes, moves between shelves,
+/// Put Backs and Moves to Trash, one step each, newest last. Kept only while
+/// Seashell runs.
 @MainActor
 public final class StashUndoHistory {
     /// One drop's worth of changes. What a drop stashes is added as it lands,

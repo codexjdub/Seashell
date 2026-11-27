@@ -13,16 +13,20 @@ final class StashDropper {
     private static let urlTitleType = NSPasteboard.PasteboardType("public.url-name")
 
     /// What ⌘Z takes back: each drop or paste is a step, as are moves between
-    /// shelves (recorded by the shelf tabs).
+    /// shelves (recorded by the shelf tabs), Put Back and Move to Trash.
     let history = StashUndoHistory()
     private var isUndoing = false
     private let mover: FileMover
+    private let store: StashStore
+    /// Moved to the Trash but held back (see `moveToTrash`), not yet on their way.
+    private var waitingForTrash: Set<URL> = []
     private let promiseQueue = OperationQueue()
     /// Where promised files land before they move into a shelf.
     private static let incomingRoot = URL.temporaryDirectory.appending(path: "Seashell-Incoming", directoryHint: .isDirectory)
 
-    init(mover: FileMover) {
+    init(mover: FileMover, store: StashStore) {
         self.mover = mover
+        self.store = store
         // Nothing is on its way in at launch: whatever is here was left behind.
         try? FileManager.default.removeItem(at: Self.incomingRoot)
     }
@@ -280,11 +284,83 @@ final class StashDropper {
         }
     }
 
+    // MARK: Put Back and Move to Trash
+
+    /// Put Back, as one ⌘Z step: undo brings them back onto their shelves.
+    /// The names of those put back, for the pill.
+    func putBack(_ urls: [URL]) async -> [String] {
+        let step = history.begin()
+        step.expect()
+        defer { step.landed() }
+        let mover = self.mover
+        let results = await Task.detached { mover.putBack(urls) }.value
+        var done: [String] = []
+        for (url, result) in zip(urls, results) {
+            switch result {
+            case .success(let destination):
+                step.record(.putBack(destination, from: url))
+                done.append(url.lastPathComponent)
+            case .failure(let error):
+                report("Couldn’t put back “\(url.lastPathComponent)”", error)
+            }
+        }
+        store.reload(around: urls)
+        return done
+    }
+
+    /// Move to Trash, as one ⌘Z step. The items leave their shelves at once
+    /// but stay on disk until `finishTrashing` (when the pill saying so goes),
+    /// so until then ⌘Z keeps them. Should Seashell stop before then, they're
+    /// still on their shelves. The names, for the pill.
+    func moveToTrash(_ urls: [URL]) -> [String] {
+        let step = history.begin()
+        for url in urls { step.record(.heldForTrash(url)) }
+        waitingForTrash.formUnion(urls)
+        store.holdForTrash(urls)
+        return urls.map(\.lastPathComponent)
+    }
+
+    /// Those of `urls` still held back go to the Trash now.
+    func finishTrashing(_ urls: [URL]) {
+        let going = urls.filter { waitingForTrash.remove($0) != nil }
+        guard !going.isEmpty else { return }
+        let mover = self.mover
+        Task {
+            let results = await Task.detached { mover.delete(going) }.value
+            var refused: [URL] = []
+            for (url, result) in zip(going, results) {
+                if case .failure(let error) = result {
+                    refused.append(url)
+                    report("Couldn’t move “\(url.lastPathComponent)” to the Trash", error)
+                }
+            }
+            store.release(refused)
+            store.reload(around: going)
+        }
+    }
+
+    /// Seashell is quitting: everything still held back goes to the Trash now.
+    func finishTrashingNow() {
+        guard !waitingForTrash.isEmpty else { return }
+        let going = Array(waitingForTrash)
+        waitingForTrash = []
+        for (url, result) in zip(going, mover.delete(going)) {
+            if case .failure(let error) = result {
+                Log.error("Couldn’t move \(url.lastPathComponent) to the Trash on quitting: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    // MARK: Undo
+
     /// How long ⌘Z waits for a drop still landing before taking back what has.
     private static let landingWait = Duration.seconds(60)
 
-    /// ⌘Z: takes back the latest drop, paste or move between shelves, whichever
-    /// shelf it went to. One still landing (a big copy, a promised file) is taken
+    /// ⌘Z: takes back the latest drop, paste, move between shelves, Put Back or
+    /// Move to Trash, whichever shelf it was on. Items held back from the Trash
+    /// stay on their shelves; once they've gone to the Trash, that step has
+    /// nothing left to take back (a beep), and the next ⌘Z goes on to the one
+    /// before. One still landing (a big copy, a promised file) is taken
     /// back once it has landed, or after a minute what has (the rest, landing
     /// later, is the next ⌘Z's). A drop that lands with nothing (a promised
     /// file that never came) has nothing to take back, so the one before it
@@ -305,6 +381,13 @@ final class StashDropper {
             guard !changes.isEmpty else {
                 Log.info("Undo: the last drop landed with nothing; taking back the one before")
                 continue
+            }
+            let held = changes.compactMap(\.heldForTrash)
+            if !held.isEmpty {
+                let kept = held.filter { waitingForTrash.remove($0) != nil }
+                store.release(kept)
+                Log.info("Undo: \(kept.count) of \(held.count) kept from the Trash")
+                return !kept.isEmpty
             }
             // Items since moved, renamed or trashed are left alone.
             let present = changes.filter { FileManager.default.fileExists(atPath: $0.item.path(percentEncoded: false)) }

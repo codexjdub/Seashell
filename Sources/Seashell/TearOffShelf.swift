@@ -139,6 +139,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     private lazy var closeButton = PillButton(target: self, action: #selector(closeClicked))
     private lazy var pinButton = PillButton(target: self, action: #selector(togglePin))
     private let preview = PreviewWindow()
+    private let undoPill = UndoPill()
     private var headerHeight: NSLayoutConstraint?
     /// The pin's and the close button's.
     private var buttonSizes: [NSLayoutConstraint] = []
@@ -198,6 +199,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         guard !isClosing else { return }
         isClosing = true
         preview.hide()
+        undoPill.hide(animated: false)
         window.orderOut(nil)
         onClose?()
     }
@@ -460,6 +462,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
                         indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
         guard let shelf else { return false }
         note("drop into “\(shelf.name)”")
+        undoPill.hide()  // ⌘Z would take back this drop now
         return dropper.accept(draggingInfo, into: shelf.url)
     }
 
@@ -508,13 +511,14 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
                 ItemActions.rename(item, with: mover)
                 store.reload(around: [item.url])
             },
-            putBack: { [weak self] items in self?.perform("put back", items) { $0.putBack($1) } },
-            moveToTrash: { [weak self] items in self?.perform("move to the Trash", items) { $0.delete($1) } }))
+            putBack: { [weak self] items in self?.putBack(items) },
+            moveToTrash: { [weak self] items in self?.moveToTrash(items) }))
     }
 
     private func paste() {
         guard let shelf else { return }
         note("paste")
+        undoPill.hide()  // ⌘Z would take back this paste now
         if dropper.paste(into: shelf.url) {
             SealView.react(.catchDrop, in: window)
         } else {
@@ -522,11 +526,17 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         }
     }
 
-    /// ⌘Z: the latest drop, paste or move between shelves goes back.
+    /// ⌘Z or the pill's Undo: the latest drop, paste, move between shelves,
+    /// Put Back or Move to Trash goes back. The pill goes once it has: going
+    /// first would send what it held back to the Trash.
     private func undo() {
         note("undo")
+        undoPill.stay()
+        let pill = undoPill.shown
         Task {
-            if await dropper.undoLast() {
+            let undone = await dropper.undoLast()
+            undoPill.hide(ifStill: pill)
+            if undone {
                 store.reload(around: nil)
             } else {
                 NSSound.beep()
@@ -536,15 +546,36 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     }
 
     private func deleteSelection() {
-        perform("move to the Trash", selectedItems) { $0.delete($1) }
+        moveToTrash(selectedItems)
     }
 
-    /// Notes it in the log, then runs a file operation on `items` (see ItemActions.perform).
-    private func perform<T: Sendable>(_ verb: String, _ items: [StashItem],
-                                      _ operation: @escaping @Sendable (FileMover, [URL]) -> [Result<T, any Error>]) {
+    /// Off the shelf at once; into the Trash once the pill saying so goes.
+    private func moveToTrash(_ items: [StashItem]) {
         guard !items.isEmpty else { return }
-        note("\(verb): \(items.count) item\(items.count == 1 ? "" : "s")")
-        ItemActions.perform(verb, items.map(\.url), with: mover, store: store, operation)
+        note("move to the Trash: \(count(items.count))")
+        let urls = items.map(\.url)
+        let names = dropper.moveToTrash(urls)
+        showOnPill(.movedToTrash, names: names) { [weak self] in self?.dropper.finishTrashing(urls) }
+    }
+
+    private func putBack(_ items: [StashItem]) {
+        guard !items.isEmpty else { return }
+        note("put back: \(count(items.count))")
+        let urls = items.map(\.url)
+        Task {
+            showOnPill(.putBack, names: await dropper.putBack(urls))
+        }
+    }
+
+    /// Says what was done to the items called `names`, with Undo (as ⌘Z);
+    /// `gone` is called once the pill goes.
+    private func showOnPill(_ action: UndoPillText.Action, names: [String], gone: (() -> Void)? = nil) {
+        guard let text = UndoPillText.text(for: action, names: names) else { return }
+        undoPill.show(text, undo: { [weak self] in self?.undo() }, gone: gone)
+    }
+
+    private func count(_ n: Int) -> String {
+        "\(n) \(n == 1 ? "item" : "items")"
     }
 
     private func note(_ message: String) {
@@ -634,6 +665,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
             scroll.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -p),
             scroll.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -p),
         ])
+        undoPill.place(in: background, over: scroll, inset: 6)
         // The shelf, with the seal a fifth of the way down its right edge.
         let container = NSView()
         for view in [background, seal] {

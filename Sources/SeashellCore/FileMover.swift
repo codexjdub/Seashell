@@ -207,8 +207,9 @@ public struct FileMover: Sendable {
 
     // MARK: Undo
 
-    /// Takes back one change made by a drop, paste or move between shelves (⌘Z).
-    /// Returns where the item went, or nil if it went to the Trash.
+    /// Takes back one change made by a drop, paste, move between shelves or Put
+    /// Back (⌘Z). Returns where the item went, or nil if it went to the Trash.
+    /// An item held back from the Trash is where it was: nothing to do on disk.
     @discardableResult
     public func undo(_ change: StashChange) throws -> URL? {
         try once { try undo(change, edits: $0) }
@@ -233,6 +234,17 @@ public struct FileMover: Sendable {
             let shelf = from.deletingLastPathComponent()
             guard isDirectory(shelf) else { throw FileMoverError.originMissing(shelf.path(percentEncoded: false)) }
             return try move(item, toShelf: shelf, named: from.lastPathComponent, edits: edits)
+        case .putBack(let item, let from):
+            let shelf = from.deletingLastPathComponent()
+            guard isDirectory(shelf) else { throw FileMoverError.originMissing(shelf.path(percentEncoded: false)) }
+            let destination = FileNaming.uniqueDestination(for: from.lastPathComponent, in: shelf, isDirectory: isDirectory(item))
+            try writing(destination) { try transfer(item, to: destination) }
+            let origin = item.deletingLastPathComponent().path(percentEncoded: false)
+            edits.change(shelf) { $0.add(destination.lastPathComponent, origin: origin) }
+            Log.info("Undo: \(item.lastPathComponent) back onto \(shelf.lastPathComponent)")
+            return destination
+        case .heldForTrash(let item):
+            return item
         }
     }
 

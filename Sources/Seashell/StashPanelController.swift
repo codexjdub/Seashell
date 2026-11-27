@@ -453,10 +453,11 @@ final class StashPanelController: NSViewController {
         }
     }
 
-    /// Says what was done to the items called `names`, with Undo (as ⌘Z).
-    private func showOnPill(_ action: UndoPillText.Action, names: [String]) {
+    /// Says what was done to the items called `names`, with Undo (as ⌘Z);
+    /// `gone` is called once the pill goes.
+    private func showOnPill(_ action: UndoPillText.Action, names: [String], gone: (() -> Void)? = nil) {
         guard let text = UndoPillText.text(for: action, names: names) else { return }
-        undoPill.show(text) { [weak self] in self?.undo() }
+        undoPill.show(text, undo: { [weak self] in self?.undo() }, gone: gone)
     }
 
     // MARK: Item actions
@@ -479,8 +480,8 @@ final class StashPanelController: NSViewController {
                 ItemActions.rename(item, with: mover)
                 store.reload(around: [item.url])
             },
-            putBack: { [weak self] items in self?.perform("put back", items) { $0.putBack($1) } },
-            moveToTrash: { [weak self] items in self?.perform("move to the Trash", items) { $0.delete($1) } }))
+            putBack: { [weak self] items in self?.putBack(items) },
+            moveToTrash: { [weak self] items in self?.moveToTrash(items) }))
     }
 
     private func openSelection() {
@@ -507,12 +508,17 @@ final class StashPanelController: NSViewController {
         }
     }
 
-    /// ⌘Z: the latest drop, paste or move between shelves goes back.
+    /// ⌘Z or the pill's Undo: the latest drop, paste, move between shelves,
+    /// Put Back or Move to Trash goes back. The pill goes once it has: going
+    /// first would send what it held back to the Trash.
     private func undo() {
         note("Undo")
-        undoPill.hide()
+        undoPill.stay()
+        let pill = undoPill.shown
         Task {
-            if await dropper.undoLast() {
+            let undone = await dropper.undoLast()
+            undoPill.hide(ifStill: pill)
+            if undone {
                 store.reload(around: nil)
             } else {
                 NSSound.beep()
@@ -522,7 +528,25 @@ final class StashPanelController: NSViewController {
     }
 
     private func deleteSelection() {
-        perform("move to the Trash", selectedItems) { $0.delete($1) }
+        moveToTrash(selectedItems)
+    }
+
+    /// Off the shelf at once; into the Trash once the pill saying so goes.
+    private func moveToTrash(_ items: [StashItem]) {
+        guard !items.isEmpty else { return }
+        note("move to the Trash: \(count(items.count))")
+        let urls = items.map(\.url)
+        let names = dropper.moveToTrash(urls)
+        showOnPill(.movedToTrash, names: names) { [weak self] in self?.dropper.finishTrashing(urls) }
+    }
+
+    private func putBack(_ items: [StashItem]) {
+        guard !items.isEmpty else { return }
+        note("put back: \(count(items.count))")
+        let urls = items.map(\.url)
+        Task {
+            showOnPill(.putBack, names: await dropper.putBack(urls))
+        }
     }
 
     private func note(_ message: String) {
@@ -531,14 +555,6 @@ final class StashPanelController: NSViewController {
 
     private func count(_ n: Int) -> String {
         "\(n) \(n == 1 ? "item" : "items")"
-    }
-
-    /// Notes it in the log, then runs a file operation on `items` (see ItemActions.perform).
-    private func perform<T: Sendable>(_ verb: String, _ items: [StashItem],
-                                      _ operation: @escaping @Sendable (FileMover, [URL]) -> [Result<T, any Error>]) {
-        guard !items.isEmpty else { return }
-        note("\(verb): \(count(items.count))")
-        ItemActions.perform(verb, items.map(\.url), with: mover, store: store, operation)
     }
 }
 

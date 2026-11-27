@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: PanelController?
     private var notesStore: NotesStore?
     private var noteWindows: NoteWindows?
+    private var dropper: StashDropper?
     private let dragWatcher = DragWatcher()
     private let edgeScrollWatcher = EdgeScrollWatcher()
     private let optionShakeWatcher = OptionShakeWatcher()
@@ -71,7 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.startWatching()
         self.store = store
 
-        let dropper = StashDropper(mover: mover)
+        let dropper = StashDropper(mover: mover, store: store)
+        self.dropper = dropper
         let notesStore = NotesStore(library: NotesLibrary(folder: folders.notes))
         notesStore.startWatching()
         self.notesStore = notesStore
@@ -169,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !isSecondCopy else { return }
         panel?.saveNotes()
         noteWindows?.tidyAll()
+        dropper?.finishTrashingNow()
         Log.info("Seashell quit")
     }
 

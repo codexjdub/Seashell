@@ -3,8 +3,9 @@ import SeashellCore
 
 /// A pill at the bottom of a shelf saying what just happened to some items
 /// ("Moved 2 items to “Work”"), with an Undo button that does what ⌘Z does.
-/// It goes after 4 seconds, or when its shelf goes away. It rises into place;
-/// with Reduce Motion on, it just appears.
+/// It goes after 4 seconds, when hidden (its shelf goes away, something else
+/// is done) or when it says something new. It rises into place; with Reduce
+/// Motion on, it just appears.
 @MainActor
 final class UndoPill: NSView {
     private static let shownFor: Duration = .seconds(4)
@@ -13,7 +14,11 @@ final class UndoPill: NSView {
     private let label = NSTextField(labelWithString: "")
     private lazy var button = NSButton(title: "Undo", target: self, action: #selector(undoClicked))
     private var onUndo: (() -> Void)?
+    /// Called once it goes, however it goes.
+    private var onGone: (() -> Void)?
     private var hideLater: Task<Void, Never>?
+    /// Counts what it has said, so a late `hide(ifStill:)` leaves something newer.
+    private(set) var shown = 0
     /// Its distance from the bottom of what it sits in, to rise from.
     private var bottom: NSLayoutConstraint?
     private var bottomInset: CGFloat = 0
@@ -75,9 +80,16 @@ final class UndoPill: NSView {
         layer?.cornerRadius = bounds.height / 2
     }
 
-    /// Shows `text`, replacing whatever it said; Undo calls `undo`.
-    func show(_ text: String, undo: @escaping () -> Void) {
+    /// Shows `text`, replacing whatever it said (which counts as going). Undo
+    /// calls `undo`, which hides the pill once done; `gone` is called once it
+    /// goes.
+    func show(_ text: String, undo: @escaping () -> Void, gone: (() -> Void)? = nil) {
+        let previous = onGone
+        onGone = nil
+        previous?()
+        shown += 1
         onUndo = undo
+        onGone = gone
         label.font = UIScale.font(13)
         label.stringValue = text
         button.attributedTitle = NSAttributedString(string: "Undo", attributes: [
@@ -106,11 +118,25 @@ final class UndoPill: NSView {
         }
     }
 
+    /// Undo is under way: it stays until hidden, rather than going by itself.
+    func stay() {
+        hideLater?.cancel()
+        hideLater = nil
+    }
+
+    /// Hides it if it still says what it did when `shown` was `number`.
+    func hide(ifStill number: Int) {
+        if shown == number { hide() }
+    }
+
     /// Goes, fading unless `animated` is false or Reduce Motion is on.
     func hide(animated: Bool = true) {
         hideLater?.cancel()
         hideLater = nil
         onUndo = nil
+        let gone = onGone
+        onGone = nil
+        gone?()
         guard !isHidden else { return }
         guard animated, !Motion.isReduced else {
             isHidden = true
@@ -130,7 +156,8 @@ final class UndoPill: NSView {
 
     @objc private func undoClicked() {
         let undo = onUndo
-        hide()
+        onUndo = nil  // a second click doesn't take back something older
+        stay()
         undo?()
     }
 }
