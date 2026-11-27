@@ -55,6 +55,7 @@ Anything over 1 GB asks first, since everything in Stash uploads to iCloud. Chan
 
 | | |
 |---|---|
+| See the whole name, text or address | Hold the pointer over it |
 | Preview | Space (arrow keys move through items) |
 | Open | Double-click, or ⌘O |
 | Copy to the clipboard | ⌘C |

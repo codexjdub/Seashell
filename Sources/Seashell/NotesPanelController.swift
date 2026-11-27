@@ -67,7 +67,13 @@ final class NotesPanelController: NSViewController {
         super.init(nibName: nil, bundle: nil)
         editor.onSave = { [weak self] in self?.saved($0) }
         windows.onChange = { [weak self] in self?.reloadList() }
+        // At midnight today's times become "Yesterday", while the panel stays open too.
+        dayObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadList() }
+        }
     }
+
+    private var dayObserver: (any NSObjectProtocol)?
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
@@ -617,11 +623,11 @@ extension NotesPanelController: NSTableViewDataSource, NSTableViewDelegate {
         func typed() -> String? { editor.isBlank ? nil : NoteNaming.title(for: editor.text) }
         switch rows[row] {
         case .draft:
-            cell.show(title: typed() ?? "New Note", detail: "Not saved yet", pinned: false, windowed: false)
+            cell.show(title: typed() ?? "New Note", detail: "Not saved yet", edited: nil, pinned: false, windowed: false)
         case .note(let note):
             let isOpen = note.url.lastPathComponent == editor.note?.url.lastPathComponent
             cell.show(title: isOpen ? (typed() ?? note.title) : note.title,
-                      detail: note.modified.formatted(date: .abbreviated, time: .shortened),
+                      detail: NoteDate.short(note.modified), edited: note.modified,
                       pinned: note.isPinned, windowed: windows.contains(note))
         }
         return cell
@@ -735,7 +741,8 @@ final class NoteRowView: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func show(title text: String, detail: String, pinned: Bool, windowed: Bool) {
+    /// `detail`: the short date (or "Not saved yet"); `edited`: when, in full, for the tooltip.
+    func show(title text: String, detail: String, edited: Date?, pinned: Bool, windowed: Bool) {
         title.font = UIScale.font(12, weight: .semibold)
         date.font = UIScale.font(10)
         title.stringValue = text
@@ -747,16 +754,31 @@ final class NoteRowView: NSTableCellView {
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: UIScale.pt(9), weight: .semibold)) : nil
         windowBadge.isHidden = !windowed
         let notes = [pinned ? "pinned" : nil, windowed ? "in its own window" : nil].compactMap { $0 }
-        toolTip = notes.isEmpty ? text : "\(text) (\(notes.joined(separator: ", ")))"
+        let line = notes.isEmpty ? text : "\(text) (\(notes.joined(separator: ", ")))"
+        toolTip = edited.map { "\(line)\nEdited \(NoteDate.full($0))" } ?? line
     }
 }
 
 /// The selected note is a stronger yellow than the Notes card, whether or not
 /// the list has focus.
+/// Under the pointer, an unselected row gets a fainter yellow.
 final class NoteSelectionRowView: NSTableRowView {
+    var isHovered = false {
+        didSet { if isHovered != oldValue { needsDisplay = true } }
+    }
+
     override func drawSelection(in dirtyRect: NSRect) {
+        fill(NoteTint.selection)
+    }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        if isHovered, !isSelected { fill(NoteTint.hover) }
+    }
+
+    private func fill(_ opacity: Opacity) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 5, yRadius: 5)
-        NoteTint.color.withAlphaComponent(NoteTint.selection.value(in: effectiveAppearance)).setFill()
+        NoteTint.color.withAlphaComponent(opacity.value(in: effectiveAppearance)).setFill()
         path.fill()
     }
 
@@ -781,5 +803,60 @@ final class NotesTableView: NSTableView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         row(at: convert(event.locationInWindow, from: nil)) >= 0 ? super.menu(for: event) : nil
+    }
+
+    // MARK: Hover
+
+    /// The row under the pointer is lit faintly, as tiles are (StashGridView).
+    private var hoverArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard hoverArea == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        updateHover()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updateHover()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        updateHover()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        super.scrollWheel(with: event)
+        updateHover()
+    }
+
+    /// Reloading makes the rows afresh.
+    override func didAdd(_ rowView: NSTableRowView, forRow row: Int) {
+        super.didAdd(rowView, forRow: row)
+        (rowView as? NoteSelectionRowView)?.isHovered = row == hoveredRow
+    }
+
+    /// The row under the pointer, asked afresh: a panel that closed with the
+    /// pointer inside never hears it leave.
+    private var hoveredRow: Int {
+        guard let window, window.isVisible else { return -1 }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return visibleRect.contains(point) ? row(at: point) : -1
+    }
+
+    private func updateHover() {
+        let hovered = hoveredRow
+        enumerateAvailableRowViews { rowView, row in
+            (rowView as? NoteSelectionRowView)?.isHovered = row == hovered
+        }
     }
 }

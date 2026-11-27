@@ -662,7 +662,14 @@ final class ShelfTabButton: NSButton, NSDraggingSource {
 
 /// A label that lets clicks and drags through to whatever is underneath.
 final class PassThroughLabel: NSTextField {
+    /// What VoiceOver reads, when it isn't what's shown (a name broken over two lines).
+    var spokenText: String?
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func accessibilityValue() -> String? {
+        spokenText ?? super.accessibilityValue()
+    }
 }
 
 /// Runs `apply` now, and again whenever an @Observable value it read changes.

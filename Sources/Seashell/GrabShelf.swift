@@ -335,6 +335,7 @@ final class GrabShelf: NSObject, NSCollectionViewDataSource, NSCollectionViewDel
         panel.isFloatingPanel = true
         panel.level = PanelController.shelfLevel
         panel.hidesOnDeactivate = false
+        panel.allowsToolTipsWhenApplicationIsInactive = true  // Seashell never is active
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.isOpaque = false
         panel.backgroundColor = .clear

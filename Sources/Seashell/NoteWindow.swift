@@ -322,6 +322,7 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         window.standardWindowButton(.zoomButton)?.isHidden = true
         window.setFloating(isPinned)
         window.hidesOnDeactivate = false
+        window.allowsToolTipsWhenApplicationIsInactive = true  // Seashell never is active
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 180, height: 120)
         window.delegate = self

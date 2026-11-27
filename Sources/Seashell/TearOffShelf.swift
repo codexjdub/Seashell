@@ -537,6 +537,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
                                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.setFloating(isPinned)
         window.hidesOnDeactivate = false
+        window.allowsToolTipsWhenApplicationIsInactive = true  // Seashell never is active
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true

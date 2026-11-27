@@ -73,6 +73,63 @@ final class StashGridView: NSCollectionView {
         if hypot(point.x - start.x, point.y - start.y) <= 4, indexPathForItem(at: point) != nil { onOpen?() }
     }
 
+    // MARK: Hover
+
+    /// The tile under the pointer, lit faintly to show what you'd grab. One
+    /// tracking area for the whole grid, since tiles are reused as it scrolls;
+    /// always on, since Seashell is never the active app.
+    private var hoverArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard hoverArea == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        updateHover()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updateHover()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        updateHover()
+    }
+
+    /// Scrolling moves the tiles under a pointer that stays put.
+    override func scrollWheel(with event: NSEvent) {
+        super.scrollWheel(with: event)
+        updateHover()
+    }
+
+    /// Reloading makes the tiles afresh; they're laid out here.
+    override func layout() {
+        super.layout()
+        updateHover()
+    }
+
+    /// Lights the tile under the pointer, and only that one. Asks where the
+    /// pointer is rather than trusting the last event: a window that closed
+    /// with the pointer inside never hears it leave.
+    private func updateHover() {
+        var hovered: IndexPath?
+        if let window, window.isVisible {
+            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if visibleRect.contains(point) { hovered = indexPathForItem(at: point) }
+        }
+        for item in visibleItems() {
+            (item as? StashItemCell)?.isHovered = hovered != nil && indexPath(for: item) == hovered
+        }
+    }
+
     /// Right-clicking an item that isn't selected selects just that item first, like Finder.
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let indexPath = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return nil }
@@ -120,8 +177,9 @@ final class StashItemCell: NSCollectionViewItem {
 
         icon.imageScaling = .scaleProportionallyUpOrDown
         name.alignment = .center
-        // Truncating line-break modes turn wrapping off in AppKit, so wrap by
-        // word and let the last visible line end in "…".
+        // The lines are laid out beforehand (TileName), Finder's way. In case
+        // one still runs over: truncating line-break modes turn wrapping off in
+        // AppKit, so wrap by word and let the last visible line end in "…".
         name.maximumNumberOfLines = 2
         name.lineBreakMode = .byWordWrapping
         name.cell?.truncatesLastVisibleLine = true
@@ -195,9 +253,22 @@ final class StashItemCell: NSCollectionViewItem {
     }
 
     override var isSelected: Bool {
-        didSet {
-            view.layer?.backgroundColor = isSelected ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.35).cgColor : nil
-        }
+        didSet { updateBackground() }
+    }
+
+    /// Under the pointer (the grid keeps it): a faint grey, alike in Light and Dark Mode.
+    var isHovered = false {
+        didSet { if isHovered != oldValue { updateBackground() } }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        isHovered = false
+    }
+
+    private func updateBackground() {
+        view.layer?.backgroundColor = isSelected ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.35).cgColor
+            : isHovered ? NSColor(white: 0.5, alpha: 0.14).cgColor : nil
     }
 
     /// Fonts and sizes for the current text size; tiles are reconfigured when it changes.
@@ -241,13 +312,14 @@ final class StashItemCell: NSCollectionViewItem {
             let showLink: @MainActor @Sendable (URL?) -> Void = { [weak self] link in
                 guard let self, self.shownURL == item.url else { return }
                 self.linkSite.stringValue = link?.host(percentEncoded: false)?.replacingOccurrences(of: "www.", with: "") ?? ""
-                self.view.toolTip = link?.absoluteString ?? title
+                self.view.toolTip = link.map { "\(title)\n\($0.absoluteString)" } ?? title
             }
             showLink(thumbnails.cachedLink(for: item))
             thumbnails.loadLink(item, completion: showLink)
         case .file, .folder:
             show(.file)
-            name.stringValue = item.name
+            name.stringValue = TileName.lines(item.name, fits: nameFits).joined(separator: "\n")
+            name.spokenText = item.name  // read whole, not as two broken lines
             view.toolTip = item.name
             let size = Self.iconSize
             icon.image = thumbnails.cached(for: item, size: size, scale: scale)
@@ -257,6 +329,14 @@ final class StashItemCell: NSCollectionViewItem {
                 self.icon.image = image
             }
         }
+    }
+
+    /// Whether a line of a file's name fits under the tile at the current text
+    /// size: its width less the label's insets (4 pt a side) and the text's own
+    /// padding (2 pt a side), with a point to spare for rounding.
+    private func nameFits(_ line: String) -> Bool {
+        let width = (line as NSString).size(withAttributes: [.font: name.font ?? UIScale.font(12)]).width
+        return width <= Self.tileSize.width - 8 - 4 - 1
     }
 
     private func show(_ kind: StashItem.Kind) {
@@ -299,8 +379,9 @@ enum NoteTint {
     static let color = NSColor.systemYellow
     static let fill = Opacity(light: 0.10, dark: 0.06)
     static let border = Opacity(light: 0.30, dark: 0.22)
-    /// The selected note in the Notes list.
+    /// The selected note in the Notes list, and one under the pointer.
     static let selection = Opacity(light: 0.22, dark: 0.16)
+    static let hover = Opacity(light: 0.11, dark: 0.08)
 }
 
 /// Link cards are neutral, with only the link symbol in blue: a blue card
