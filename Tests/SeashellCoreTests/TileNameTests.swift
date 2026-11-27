@@ -52,6 +52,15 @@ struct TileNameTests {
         }
     }
 
+    @Test func knowsWhenLettersAreLeftOut() {
+        for name in ["short.png", "Moodboard.png", "Book the ferry.txt", "Moodboard-final.pdf", "IMG_20261126_HDR.jpg"] {
+            #expect(!TileName.isShortened(lines(name), from: name), "\(name): \(lines(name))")
+        }
+        for name in ["Sunset over the bay.png", "Hotel confirmation.pdf", "abcdefghijklmnopqrstuvwxyz.txt"] {
+            #expect(TileName.isShortened(lines(name), from: name), "\(name): \(lines(name))")
+        }
+    }
+
     @Test func nothingFitsShowsAnEllipsis() {
         #expect(TileName.lines("abc") { $0.isEmpty } == ["…"])
     }

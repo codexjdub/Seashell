@@ -753,9 +753,21 @@ final class NoteRowView: NSTableCellView {
         windowBadge.image = windowed ? NSImage(systemSymbolName: "macwindow", accessibilityDescription: "In its own window")?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: UIScale.pt(9), weight: .semibold)) : nil
         windowBadge.isHidden = !windowed
-        let notes = [pinned ? "pinned" : nil, windowed ? "in its own window" : nil].compactMap { $0 }
-        let line = notes.isEmpty ? text : "\(text) (\(notes.joined(separator: ", ")))"
-        toolTip = edited.map { "\(line)\nEdited \(NoteDate.full($0))" } ?? line
+        let notes = [pinned ? "Pinned" : nil, windowed ? "In its own window" : nil].compactMap { $0 }
+        tipDetails = (notes.isEmpty ? [] : [notes.joined(separator: ", ")]) + (edited.map { ["Edited \(NoteDate.full($0))"] } ?? [])
+        needsLayout = true
+    }
+
+    /// What hovering adds to the row: what its badges mean and the full date.
+    private var tipDetails: [String] = []
+
+    /// Hovering shows the title too, but only when it's cut short, which is
+    /// known once the row is laid out.
+    override func layout() {
+        super.layout()
+        let titleCut = title.intrinsicContentSize.width > title.frame.width + 0.5
+        let tip = (titleCut ? [title.stringValue] : []) + tipDetails
+        toolTip = tip.isEmpty ? nil : tip.joined(separator: "\n")
     }
 }
 

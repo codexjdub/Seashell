@@ -293,6 +293,7 @@ final class StashItemCell: NSCollectionViewItem {
         let cloudOnly = item.cloud == .cloudOnly
         cloudBadge.isHidden = !cloudOnly
         let title = item.url.deletingPathExtension().lastPathComponent
+        thumbnails.fetchIfOnlyInICloud(item)
 
         switch item.kind {
         case .text:
@@ -302,13 +303,19 @@ final class StashItemCell: NSCollectionViewItem {
             let showText: @MainActor @Sendable (String?) -> Void = { [weak self] preview in
                 guard let self, self.shownURL == item.url else { return }
                 self.noteText.stringValue = preview.map { String($0.prefix(400)) } ?? title
-                self.view.toolTip = preview ?? (cloudOnly ? "\(title) (in iCloud)" : title)
+                // Hovering shows only what the card can't: the rest of the text,
+                // or why it shows just the name.
+                if let preview {
+                    self.view.toolTip = self.cardCutsShort(preview) ? preview : nil
+                } else {
+                    self.view.toolTip = cloudOnly ? "\(title) (in iCloud)" : nil
+                }
             }
             showText(thumbnails.cachedText(for: item))
             thumbnails.loadText(item, completion: showText)
         case .link:
             show(.link)
-            linkTitle.stringValue = title
+            showLinkTitle(title)
             let showLink: @MainActor @Sendable (URL?) -> Void = { [weak self] link in
                 guard let self, self.shownURL == item.url else { return }
                 self.linkSite.stringValue = link?.host(percentEncoded: false)?.replacingOccurrences(of: "www.", with: "") ?? ""
@@ -318,9 +325,10 @@ final class StashItemCell: NSCollectionViewItem {
             thumbnails.loadLink(item, completion: showLink)
         case .file, .folder:
             show(.file)
-            name.stringValue = TileName.lines(item.name, fits: nameFits).joined(separator: "\n")
+            let lines = TileName.lines(item.name, fits: nameFits)
+            name.stringValue = lines.joined(separator: "\n")
             name.spokenText = item.name  // read whole, not as two broken lines
-            view.toolTip = item.name
+            view.toolTip = TileName.isShortened(lines, from: item.name) ? item.name : nil
             let size = Self.iconSize
             icon.image = thumbnails.cached(for: item, size: size, scale: scale)
                 ?? NSWorkspace.shared.icon(forFile: item.url.path(percentEncoded: false))
@@ -337,6 +345,38 @@ final class StashItemCell: NSCollectionViewItem {
     private func nameFits(_ line: String) -> Bool {
         let width = (line as NSString).size(withAttributes: [.font: name.font ?? UIScale.font(12)]).width
         return width <= Self.tileSize.width - 8 - 4 - 1
+    }
+
+    /// Whether the note card leaves some of `text` out: more lines than it
+    /// shows. Measured by a label like the card's, since measuring the text by
+    /// hand doesn't wrap quite as a label does.
+    private func cardCutsShort(_ text: String) -> Bool {
+        let measure = Self.measure
+        measure.font = noteText.font
+        measure.preferredMaxLayoutWidth = noteText.preferredMaxLayoutWidth
+        measure.stringValue = text
+        measure.maximumNumberOfLines = 0
+        let whole = measure.intrinsicContentSize.height
+        measure.maximumNumberOfLines = noteText.maximumNumberOfLines
+        return whole > measure.intrinsicContentSize.height + 0.5
+    }
+
+    private static let measure: NSTextField = {
+        let label = NSTextField(wrappingLabelWithString: "")
+        label.lineBreakMode = .byWordWrapping
+        return label
+    }()
+
+    /// A word too long for the card breaks at a syllable, with a hyphen
+    /// ("Light-" / "house"), not wherever the line runs out.
+    private func showLinkTitle(_ title: String) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineBreakMode = .byWordWrapping
+        style.hyphenationFactor = 1
+        linkTitle.attributedStringValue = NSAttributedString(string: title, attributes: [
+            .font: linkTitle.font ?? UIScale.font(14, weight: .semibold), .foregroundColor: NSColor.labelColor, .paragraphStyle: style,
+        ])
     }
 
     private func show(_ kind: StashItem.Kind) {
@@ -454,6 +494,23 @@ final class ThumbnailLoader {
     private let thumbnails = Loads<NSImage>()
     private let texts = Loads<NSString>()
     private let links = Loads<NSURL>()
+
+    /// Text and link items only in iCloud are fetched once a tile shows them,
+    /// so the card shows their words or address rather than the file's name.
+    /// Only small ones (snippets and links are a few hundred bytes), once each;
+    /// the tile redraws when the download lands, as for any item that changes.
+    func fetchIfOnlyInICloud(_ item: StashItem) {
+        guard item.cloud == .cloudOnly, item.kind == .text || item.kind == .link,
+              fetching.insert(item.url).inserted else { return }
+        let url = item.url
+        Task.detached(priority: .utility) {
+            // The size iCloud reports for a file not yet downloaded.
+            guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= 1_000_000 else { return }
+            try? CloudStatus.startDownloading(url)
+        }
+    }
+
+    private var fetching: Set<URL> = []
 
     func cachedText(for item: StashItem) -> String? {
         texts.cached(key(for: item)) as String?

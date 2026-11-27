@@ -25,6 +25,12 @@ public enum TileName {
         return [firstLine, fits(rest) ? rest : shortened(rest, fits: fits)]
     }
 
+    /// Whether `lines` leave letters of `name` out, so the tile should show the
+    /// whole name on hover. Breaking a line only drops spaces.
+    public static func isShortened(_ lines: [String], from name: String) -> Bool {
+        lines.joined().filter { $0 != " " } != name.filter { $0 != " " }
+    }
+
     /// Where the first line ends: the last good break within the letters that
     /// fit, or where they run out.
     private static func breakPoint(in letters: [Character], fitting: Int) -> Int {

@@ -55,7 +55,7 @@ Anything over 1 GB asks first, since everything in Stash uploads to iCloud. Chan
 
 | | |
 |---|---|
-| See the whole name, text or address | Hold the pointer over it |
+| See a name or text that's cut off, or a link's address | Hold the pointer over it |
 | Preview | Space (arrow keys move through items) |
 | Open | Double-click, or ⌘O |
 | Copy to the clipboard | ⌘C |
@@ -148,7 +148,11 @@ scripts/make-icon.sh
 scripts/release.sh
 ```
 
-`test.sh` runs the unit tests, `make-icon.sh` rebuilds the app icon from `Resources/AppIcon.svg`, and `release.sh` builds the zip for a GitHub release (it needs a signing certificate, not ad hoc). The version is set in `scripts/bundle.sh`. Build output goes to `~/Library/Caches/Seashell`, outside iCloud. Seashell writes a readable log to `~/Library/Logs/Seashell/Seashell.log`, trimmed at launch once it passes 1 MB.
+```bash
+scripts/clean.sh
+```
+
+`test.sh` runs the unit tests, `make-icon.sh` rebuilds the app icon from `Resources/AppIcon.svg`, `release.sh` builds the zip for a GitHub release (it needs a signing certificate, not ad hoc), and `clean.sh` deletes the build output. The version is set in `scripts/bundle.sh`. Build output goes to `~/Library/Caches/Seashell`, outside iCloud; nothing else cleans it up, so run `clean.sh` to free the space. Seashell writes a readable log to `~/Library/Logs/Seashell/Seashell.log`, trimmed at launch once it passes 1 MB.
 
 ## Uninstalling
 
