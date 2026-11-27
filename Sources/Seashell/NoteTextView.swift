@@ -8,6 +8,8 @@ import SeashellCore
 /// - Return continues a list (bullets, numbers, to-dos); on an empty item it
 ///   moves out a level or ends the list.
 /// - Tab and ⇧Tab move list lines in and out; ⇧⌘L makes or unmakes to-dos.
+/// - ⌥↑ and ⌥↓ move the line, or the selected lines, up and down (instead
+///   of jumping to a paragraph's start or end); numbered items keep counting.
 ///
 /// Esc goes to the window (the panel saves and closes) instead of the text
 /// view's usual "suggest completions".
@@ -211,6 +213,42 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         } else {
             super.insertBacktab(sender)
         }
+    }
+
+    /// ⌥↑ and ⌥↓ move the line, or the selected lines, up and down; at the
+    /// top or bottom, nothing happens. Each move is its own ⌘Z.
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard modifiers == .option, !hasMarkedText(), event.keyCode == 126 || event.keyCode == 125 else {
+            super.keyDown(with: event)
+            return
+        }
+        let before = selectedRange()
+        guard let edit = MarkdownList.moveLines(in: string, selection: before, up: event.keyCode == 126) else { return }
+        breakUndoCoalescing()  // not part of the typing before it
+        keepSelectionThroughUndo(before: before, after: edit.selection ?? before)
+        apply(edit)
+        scrollRangeToVisible(selectedRange())
+    }
+
+    /// ⌘Z puts the cursor back where it was before the next change, and ⇧⌘Z
+    /// where it went; the text view alone leaves it at the end of the change.
+    /// Registered before the change, so undoing runs it after the text is back;
+    /// redoing runs it first, so it waits for the text to change again.
+    private func keepSelectionThroughUndo(before: NSRange, after: NSRange) {
+        undoManager?.registerUndo(withTarget: self) { view in
+            view.select(before)
+            view.undoManager?.registerUndo(withTarget: view) { view in
+                view.keepSelectionThroughUndo(before: before, after: after)
+                Task { @MainActor in view.select(after) }
+            }
+        }
+    }
+
+    private func select(_ range: NSRange) {
+        let length = (string as NSString).length
+        let location = min(range.location, length)
+        setSelectedRange(NSRange(location: location, length: min(range.length, length - location)))
     }
 
     /// ⇧⌘L: the line, or the selected lines, become to-dos, or plain lines again.

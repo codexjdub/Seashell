@@ -72,7 +72,7 @@ enum NoteLines {
 }
 
 /// Bulleted (`- `, `* `, `+ `) and numbered (`1. `, `1) `) lists in notes:
-/// Return starts the next item, and Tab and ⇧Tab move lines in and out a level
+/// Return starts the next item, ⌥↑ and ⌥↓ move lines up and down, and Tab and ⇧Tab move lines in and out a level
 /// (a tab each, which nests under any kind of item in Markdown). To-dos are
 /// list items too; Checklist handles their boxes.
 public enum MarkdownList {
@@ -148,6 +148,65 @@ public enum MarkdownList {
         let lines = NoteLines.lines(in: ns, covering: selection)
         guard lines.contains(where: { outdented(ns.substring(with: $0.contents)) != nil }) else { return nil }
         return NoteLines.rewrite(text, selection: selection) { _, line in outdented(line) }
+    }
+
+    /// ⌥↑ or ⌥↓: the cursor's line, or every line the selection touches, swaps
+    /// with the line above or below, and the selection goes with it. A line is
+    /// as typed, however it wraps. Numbered items among the lines that swap
+    /// keep the numbers where they were (at each indent, the first takes the
+    /// first number, and so on), so a list that counted 1, 2, 3 still does.
+    /// Nil at the top or bottom; the empty line after a final line break
+    /// doesn't count as one below.
+    public static func moveLines(in text: String, selection: NSRange, up: Bool) -> NoteEdit? {
+        let ns = text as NSString
+        let block = NoteLines.lines(in: ns, covering: selection)
+        let blockStart = block[0].contents.location
+        let blockEnd = NSMaxRange(block[block.count - 1].terminator)
+        guard up ? blockStart > 0 : blockEnd < ns.length else { return nil }
+        let neighbor = NoteLines.lines(in: ns, covering: NSRange(location: up ? blockStart - 1 : blockEnd, length: 0))[0]
+        let old = up ? [neighbor] + block : block + [neighbor]
+        let words = { (line: NoteLines.Line) in ns.substring(with: line.contents) }
+        let lines = keepingNumbers(up ? block.map(words) + [words(neighbor)] : [words(neighbor)] + block.map(words),
+                                   from: old.map(words))
+        // Line breaks stay where they were, so the last line keeps having none.
+        let range = NSRange(location: old[0].contents.location, length: NSMaxRange(old[old.count - 1].terminator) - old[0].contents.location)
+        var replacement = ""
+        var starts: [Int] = []
+        for (index, line) in lines.enumerated() {
+            starts.append(range.location + (replacement as NSString).length)
+            replacement += line + ns.substring(with: old[index].terminator)
+        }
+        // Each end of the selection keeps its distance from the end of its line.
+        let shift = up ? 0 : 1
+        func moved(_ location: Int, inLine index: Int) -> Int {
+            let start = starts[index + shift]
+            let end = start + (lines[index + shift] as NSString).length
+            return max(start, end - (NSMaxRange(block[index].contents) - location))
+        }
+        let from = moved(selection.location, inLine: 0)
+        let to = moved(NSMaxRange(selection), inLine: block.count - 1)
+        return NoteEdit(range: range, replacement: replacement, selection: NSRange(location: from, length: max(0, to - from)))
+    }
+
+    /// `lines` in their new order, each numbered item taking the number of the
+    /// one in its place in `before` (the same lines, in the old order) at its indent.
+    private static func keepingNumbers(_ lines: [String], from before: [String]) -> [String] {
+        func numbered(_ line: String) -> (indent: String, digits: NSRange)? {
+            guard let match = pattern.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)),
+                  match.range(at: 3).location != NSNotFound else { return nil }
+            return ((line as NSString).substring(with: match.range(at: 1)), match.range(at: 3))
+        }
+        var numbers: [String: [String]] = [:]
+        for line in before {
+            if let item = numbered(line) { numbers[item.indent, default: []].append((line as NSString).substring(with: item.digits)) }
+        }
+        var taken: [String: Int] = [:]
+        return lines.map { line in
+            guard let item = numbered(line), let all = numbers[item.indent] else { return line }
+            let index = taken[item.indent, default: 0]
+            taken[item.indent] = index + 1
+            return index < all.count ? (line as NSString).replacingCharacters(in: item.digits, with: all[index]) : line
+        }
     }
 
     /// `text` less one level of indentation, or nil if it has none.

@@ -86,4 +86,82 @@ struct MarkdownListTests {
     @Test func shiftTabWithNothingIndentedDoesNothing() {
         #expect(MarkdownList.outdent(in: "- milk", selection: caret(3)) == nil)
     }
+
+    // MARK: ⌥↑ and ⌥↓
+
+    private func move(_ text: String, _ selection: NSRange, up: Bool) -> (text: String, selection: NSRange?)? {
+        apply(MarkdownList.moveLines(in: text, selection: selection, up: up), to: text)
+    }
+
+    @Test func theCursorsLineMovesUpAndDownAndTheCursorGoesWithIt() {
+        let text = "milk\neggs\nbread"
+        let up = move(text, caret(7), up: true)  // "eg|gs"
+        #expect(up?.text == "eggs\nmilk\nbread")
+        #expect(up?.selection == caret(2))
+        let down = move(text, caret(7), up: false)
+        #expect(down?.text == "milk\nbread\neggs")
+        #expect(down?.selection == caret(13))
+    }
+
+    @Test func nothingAboveTheFirstLineOrBelowTheLast() {
+        #expect(MarkdownList.moveLines(in: "milk\neggs", selection: caret(2), up: true) == nil)
+        #expect(MarkdownList.moveLines(in: "milk\neggs", selection: caret(7), up: false) == nil)
+        #expect(MarkdownList.moveLines(in: "milk\neggs\n", selection: caret(7), up: false) == nil, "the empty line after the last break isn't one")
+        #expect(MarkdownList.moveLines(in: "", selection: caret(0), up: true) == nil)
+    }
+
+    @Test func theLastLineKeepsHavingNoBreak() {
+        #expect(move("milk\neggs", caret(9), up: true)?.text == "eggs\nmilk")
+        #expect(move("milk\neggs", caret(0), up: false)?.text == "eggs\nmilk")
+        #expect(move("milk\neggs\n", caret(0), up: false)?.text == "eggs\nmilk\n")
+    }
+
+    @Test func selectedLinesMoveTogetherStillSelected() {
+        let text = "a\nbb\ncc\nd"
+        let up = move(text, NSRange(location: 3, length: 4), up: true)  // "b|b\nc|c"
+        #expect(up?.text == "bb\ncc\na\nd")
+        #expect(up?.selection == NSRange(location: 1, length: 4))
+        let down = move(text, NSRange(location: 3, length: 4), up: false)
+        #expect(down?.text == "a\nd\nbb\ncc")
+        #expect(down?.selection == NSRange(location: 5, length: 4))
+    }
+
+    @Test func aSelectionEndingAtALineStartLeavesThatLineBe() {
+        let text = "a\nbb\ncc"
+        let result = move(text, NSRange(location: 2, length: 3), up: true)  // "bb\n" whole
+        #expect(result?.text == "bb\na\ncc")
+        #expect(result?.selection == NSRange(location: 0, length: 3))
+    }
+
+    @Test func aWrappedLineMovesWhole() {
+        let long = String(repeating: "word ", count: 40)
+        #expect(move("top\n" + long, caret(30), up: true)?.text == long + "\ntop")
+    }
+
+    @Test func numbersStayInPlaceSoTheListStillCounts() {
+        #expect(move("1. a\n2. b\n3. c", caret(13), up: true)?.text == "1. a\n2. c\n3. b")
+        #expect(move("1. a\n2. b\n3. c", caret(2), up: false)?.text == "1. b\n2. a\n3. c")
+        #expect(move("1) a\n2) b", caret(9), up: true)?.text == "1) b\n2) a")
+    }
+
+    @Test func numbersOnlyCountWithTheirOwnLevel() {
+        let text = "1. a\n\t1. sub\n2. b"
+        #expect(move(text, caret(16), up: true)?.text == "1. a\n2. b\n\t1. sub")
+    }
+
+    @Test func aNumberedItemPastAPlainLineKeepsItsNumber() {
+        #expect(move("Shopping\n1. milk", caret(12), up: true)?.text == "1. milk\nShopping")
+        #expect(move("- a\n3. b", caret(7), up: true)?.text == "3. b\n- a")
+    }
+
+    @Test func theCursorKeepsItsPlaceWhenANumberGetsShorter() {
+        let text = "9. x\n10. yy"
+        let result = move(text, caret(11), up: true)  // the end of "10. yy"
+        #expect(result?.text == "9. yy\n10. x")
+        #expect(result?.selection == caret(5))
+    }
+
+    @Test func toDosMoveWithTheirTicks() {
+        #expect(move("- [x] milk\n- [ ] eggs", caret(15), up: true)?.text == "- [ ] eggs\n- [x] milk")
+    }
 }
