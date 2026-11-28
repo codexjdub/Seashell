@@ -77,6 +77,8 @@ struct SoftMarkdownTests {
         expect("12. bread", [("12.", .mark)])
         expect("- [ ] milk", [("-", .mark), ("[ ]", .mark)])
         expect("  + [x] eggs", [("+", .mark), ("[x]", .mark)])
+        expect("1. [ ] milk", [("1.", .mark), ("[ ]", .mark)])
+        expect("2) [x] eggs", [("2)", .mark), ("[x]", .mark)])
     }
 
     @Test func aListItemCanBeStyledToo() {

@@ -58,7 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Alerts.tell("A shelf’s list of items wasn’t updated",
                             detail: detail + " What you did went ahead, but its items may show out of order, and Put Back may not know where they came from.")
             }
-        })
+        }, copyProgress: IncomingCopies.shared.report)
         let store = StashStore(library: StashLibrary(stash: folders.stash, mover: mover))
         // Finder and iCloud touch hidden files often; log only real changes in what's stashed.
         var lastSummary = Self.summary(of: store)
@@ -93,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.servicesProvider = services
         let floatingShelf = FloatingShelf(store: store, dropper: dropper)
         self.floatingShelf = floatingShelf
+        floatingShelf.iconFrame = { [weak self] in self?.menuBar?.iconFrame }
 
         dragWatcher.onShake = { point in
             guard AppSettings.shared.allowsShake() else { return }
@@ -131,33 +132,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotesCat.dragMoved(to: point)
         }
         dragWatcher.start()
-        edgeScrollWatcher.onGesture = { gesture, screen in
-            switch gesture {
-            case .pullDown:
-                guard settings.opensOnPullDown else { return }
+        // The panel follows the fingers part of the way, then opens or closes.
+        edgeScrollWatcher.onUpdate = { update, screen in
+            switch update {
+            case .partway(.pullDown, let fraction):
+                guard settings.opensOnPullDown else { return panel.endPeek() }
+                panel.peekOpen(fraction, on: screen)
+            case .partway(.pushUp, let fraction):
+                panel.peekClosed(fraction)
+            case .done(.pullDown):
+                guard settings.opensOnPullDown else { return panel.endPeek() }
                 panel.open(on: screen, reason: "pull down at top edge")
-            case .pushUp:
+            case .done(.pushUp):
                 // A window taken out isn't at the top edge to push away.
-                guard !panel.isOut else { return }
+                guard !panel.isOut else { return panel.endPeek() }
                 panel.close(reason: "push up at top edge")
+            case .stopped:
+                panel.endPeek()
             }
         }
         // Pulling down needs scrolls all the time; pushing up only while the panel is open.
         let updateScrollWatching: @MainActor @Sendable () -> Void = { [edgeScrollWatcher] in
             edgeScrollWatcher.isWatching = AppSettings.shared.opensOnPullDown || panel.isOpen
         }
-        panel.onOpenChanged = { [settingsWindow] in
+        panel.onOpenChanged = { [weak self, settingsWindow] in
             updateScrollWatching()
+            self?.menuBar?.showCopying()
             if !panel.isOpen { settingsWindow.settleDown() }
-            // What's new has been seen once the panel has been open (its shell shows the pearl meanwhile).
-            if !panel.isOpen { store.markArrivalsSeen() }
         }
         observeChanges(updateScrollWatching)
-        // A pearl on every shell while something new has arrived.
+        // A pearl on every shell while something new hasn't been seen, and what's new in its tooltip.
         observeChanges {
             let arrived = store.arrivals.values.map(\.count).reduce(0, +)
-            if arrived > 0, !SealView.showsPearl { Log.info("New since the panel was last open: \(arrived) item(s)") }
+            if arrived > 0, !SealView.showsPearl { Log.info("New and not yet seen in the panel: \(arrived) item(s)") }
             SealView.showsPearl = arrived > 0
+            SealView.news = ArrivalSummary.text(store.arrivals, order: store.shelves.map(\.name))
             NotesCat.arrivalsChanged(to: arrived)
         }
         tipsWindow.showIfFirstLaunch()

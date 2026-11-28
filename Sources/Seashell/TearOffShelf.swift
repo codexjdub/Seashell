@@ -74,6 +74,10 @@ final class TearOffShelves {
         }
         shelf.onDraggedOut = { [weak self] point in self?.onDraggedOut?(point) }
         shelf.onSettings = { [weak self] in self?.onSettings?() }
+        shelf.otherWindows = { [weak self, weak shelf] in
+            guard let self else { return [] }
+            return shelves.values.filter { $0 !== shelf && $0.isVisible }.map(\.frame)
+        }
         shelves[name] = shelf
         return shelf
     }
@@ -99,7 +103,7 @@ final class TearOffShelves {
 /// the right-click menu. Its edges and corners resize it a column or row of
 /// tiles at a time.
 @MainActor
-final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate, NSWindowDelegate {
+final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout, NSWindowDelegate {
     static let defaultColumns = 4
     static let defaultRows = 2
     private static let padding: CGFloat = 10
@@ -125,6 +129,8 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     var onClose: (() -> Void)?
     var onDraggedOut: ((NSPoint) -> Void)?
     var onSettings: (() -> Void)?
+    /// The other tear-offs on screen, which moving this one snaps beside.
+    var otherWindows: (() -> [NSRect])?
 
     private let store: StashStore
     private let mover: FileMover
@@ -147,6 +153,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     private var isClosing = false
 
     var frame: NSRect { window.frame }
+    var isVisible: Bool { window.isVisible }
 
     init(shelfName: String, columns: Int, rows: Int, pinned: Bool,
          store: StashStore, mover: FileMover, dropper: StashDropper) {
@@ -160,6 +167,8 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         self.dropper = dropper
         super.init()
         title.stringValue = shelfName
+        // Before following the store, so it follows what's copying in too.
+        grid.showsCopies = true
         observeChanges { [weak self] in self?.refresh() }
         observeChanges { [weak self] in self?.applyTextSize() }
     }
@@ -211,7 +220,12 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     /// `renamed`: the shelf was just renamed, and keeps its selection by name.
     private func refresh(renamed: Bool = false) {
         let newItems = shelf.map { store.items(in: $0) } ?? []
-        guard newItems != items else { return }
+        // What's still copying in (read here, so it follows them too).
+        let copiesCameOrWent = grid.updateCopies(into: shelfName, apartFrom: newItems)
+        guard newItems != items else {
+            if copiesCameOrWent { grid.reloadCopies() }
+            return
+        }
         let old = items
         items = newItems
         grid.reload(showing: items, after: old, byName: renamed)
@@ -398,14 +412,31 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     // MARK: Items
 
     private var selectedItems: [StashItem] {
-        grid.selectionIndexPaths.sorted().compactMap { items.indices.contains($0.item) ? items[$0.item] : nil }
+        grid.selectedItemIndexes.compactMap { items.indices.contains($0) ? items[$0] : nil }
+    }
+
+    // What's copying in first (see `StashGridView.showsCopies`), then the items.
+
+    func numberOfSections(in collectionView: NSCollectionView) -> Int {
+        grid.itemSection + 1
     }
 
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
-        items.count
+        section == grid.itemSection ? items.count : grid.copies.count
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout,
+                        insetForSectionAt section: Int) -> NSEdgeInsets {
+        grid.inset(forSection: section, normally: layout.sectionInset, lineSpacing: layout.minimumLineSpacing)
+    }
+
+    /// A copy on its way in can't be selected until it lands.
+    func collectionView(_ collectionView: NSCollectionView, shouldSelectItemsAt indexPaths: Set<IndexPath>) -> Set<IndexPath> {
+        indexPaths.filter { $0.section == grid.itemSection }
     }
 
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
+        guard indexPath.section == grid.itemSection else { return grid.copyCell(at: indexPath) }
         let cell = collectionView.makeItem(withIdentifier: StashItemCell.identifier, for: indexPath)
         (cell as? StashItemCell)?.configure(with: items[indexPath.item], thumbnails: .shared,
                                                 scale: collectionView.window?.backingScaleFactor ?? 2)
@@ -431,15 +462,16 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     }
 
     func collectionView(_ collectionView: NSCollectionView, canDragItemsAt indexPaths: Set<IndexPath>, with event: NSEvent) -> Bool {
-        true
+        indexPaths.allSatisfy { $0.section == grid.itemSection }
     }
 
     func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> (any NSPasteboardWriting)? {
-        DragOut.writer(for: items[indexPath.item])
+        indexPath.section == grid.itemSection ? DragOut.writer(for: items[indexPath.item]) : nil
     }
 
     func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
                         willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
+        let indexPaths = indexPaths.filter { $0.section == grid.itemSection }
         if indexPaths.count > 1 { session.draggingFormation = .pile }  // as Finder does
         ItemActions.startDownloading(indexPaths.map { items[$0.item] })
     }
@@ -593,7 +625,6 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
-        window.isMovableByWindowBackground = true
         window.delegate = self
         window.onEscape = { [weak self] in
             guard let self, self.preview.isShowing else { return }
@@ -690,14 +721,24 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
             sealCenter,
         ])
         window.contentView = container
+        window.moveRegions = [container, background, title]
+        window.snap = { [weak self] frame in
+            guard let self, let screen = NSScreen.containing(NSPoint(x: frame.midX, y: frame.maxY - 1)) ?? window.screen else { return frame }
+            return WindowSnap().snap(frame, in: screen.visibleFrame, others: otherWindows?() ?? [])
+        }
         return window
     }
 }
 
 /// A borderless panel that can take keys (Space, ⌘⌫, ⌘O, Esc) without making
-/// Seashell the active app.
+/// Seashell the active app. Dragged by its header or empty edges, it moves
+/// itself rather than leaving it to macOS, so it can snap.
 final class TearOffWindow: NSPanel {
     var onEscape: (() -> Void)?
+    /// The views a drag on which moves the window: its background and title.
+    var moveRegions: [NSView] = []
+    /// Where a frame it's being moved to ends up: snapped to an edge or another window.
+    var snap: ((NSRect) -> NSRect)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -708,7 +749,33 @@ final class TearOffWindow: NSPanel {
 
     override func sendEvent(_ event: NSEvent) {
         comeForwardIfClicked(event)
+        if event.type == .leftMouseDown, let content = contentView, let snap {
+            let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+            if let hit = content.hitTest(point), moveRegions.contains(where: { $0 === hit }) {
+                if !isKeyWindow { makeKey() }
+                move(snapping: snap)
+                return
+            }
+        }
         super.sendEvent(event)
+    }
+
+    /// Follows the pointer until the button is let go, snapping, and never
+    /// with its top above the menu bar.
+    private func move(snapping snap: (NSRect) -> NSRect) {
+        let start = NSEvent.mouseLocation
+        let origin = frame.origin
+        var moving = false
+        while let next = nextEvent(matching: [.leftMouseDragged, .leftMouseUp]), next.type != .leftMouseUp {
+            let point = NSEvent.mouseLocation
+            let dx = point.x - start.x, dy = point.y - start.y
+            if !moving, hypot(dx, dy) < 2 { continue }
+            moving = true
+            var proposed = NSRect(origin: NSPoint(x: origin.x + dx, y: origin.y + dy), size: frame.size)
+            proposed = snap(proposed)
+            if let top = NSScreen.containing(point)?.visibleFrame.maxY, proposed.maxY > top { proposed.origin.y = top - proposed.height }
+            setFrameOrigin(proposed.origin)
+        }
     }
 
     /// No menu bar of its own: ⌘C, ⌘V, ⌘A and ⌘Z go to the grid by hand, and

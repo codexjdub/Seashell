@@ -42,6 +42,10 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var isPlacing = false
     /// The display it's open on.
     private var openDisplay: CGDirectDisplayID?
+    /// The display it last opened on: opening on another, a glint runs along its top.
+    private var lastDisplay: CGDirectDisplayID?
+    /// The panel's rounded backdrop, which the glint runs along.
+    private weak var backdrop: NSView?
     /// Clicks for which this answers true don't count as "outside", e.g. on
     /// Seashell's own menu bar icon, which may live outside Seashell's process.
     var ignoresClick: ((NSPoint) -> Bool)?
@@ -98,6 +102,16 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var slides = 0
     /// How far past its place the panel slides before settling back.
     private static let settleDepth: CGFloat = 4
+    /// A pull down or push up at the top edge under way, which the panel follows.
+    private enum Peek {
+        /// Peeking out from under the menu bar on `display`, toward `home`, its place open.
+        case opening(display: CGDirectDisplayID?, home: CGRect)
+        /// Lifted toward the menu bar from `home`.
+        case closing(home: CGRect)
+    }
+    private var peek: Peek?
+    /// How far it follows the fingers: as far as the pull or push needs to go, a little more.
+    private static let peekDistance: CGFloat = 48
 
     init(store: StashStore, notesStore: NotesStore, noteWindows: NoteWindows, mover: FileMover, dropper: StashDropper) {
         stash = StashPanelController(store: store, mover: mover, dropper: dropper)
@@ -227,7 +241,11 @@ final class PanelController: NSObject, NSWindowDelegate {
         let frame = windowFrame(on: screen)
 
         let slidesDown = !isOpen
-        if slidesDown {
+        // Peeking out there already: it slides the rest of the way from where it is.
+        var peeking = false
+        if case .opening(let display, _)? = peek, display == screen.displayID { peeking = true }
+        peek = nil
+        if slidesDown, !peeking {
             panel.setFrame(PanelGeometry.hiddenFrame(for: frame), display: false)
             panel.alphaValue = 0
         }
@@ -255,7 +273,60 @@ final class PanelController: NSObject, NSWindowDelegate {
             watchForClicksOutside()
         }
         openDisplay = screen.displayID
+        if let last = lastDisplay, last != screen.displayID, NSScreen.screens.count > 1 {
+            glint(after: Motion.isReduced ? 0 : slidesDown ? 0.3 : 0.2, on: screen.displayID)
+        }
+        lastDisplay = screen.displayID
         Log.info("Panel opened on \(screen.localizedName) (\(reason))")
+    }
+
+    /// Opened on another display than last time: once it's down, a soft
+    /// glint runs along its top edge (0.6 s), saying "over here". With Reduce
+    /// Motion on, the edge brightens and fades where it is.
+    private func glint(after delay: TimeInterval, on display: CGDirectDisplayID?) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, isOpen, openDisplay == display, let backdrop, let layer = backdrop.layer else { return }
+            let inset = UIScale.pt(18), height = UIScale.pt(2.5)
+            let edge = Motion.layerRect(NSRect(x: inset, y: backdrop.bounds.maxY - height - 1,
+                                               width: backdrop.bounds.width - 2 * inset, height: height), in: backdrop)
+            let track = CALayer()
+            track.frame = edge
+            track.masksToBounds = true
+            let shine = CAGradientLayer()
+            shine.startPoint = CGPoint(x: 0, y: 0.5)
+            shine.endPoint = CGPoint(x: 1, y: 0.5)
+            backdrop.effectiveAppearance.performAsCurrentDrawingAppearance {
+                let dark = backdrop.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                let color = dark ? NSColor.white.withAlphaComponent(0.85) : NSColor.controlAccentColor.withAlphaComponent(0.7)
+                shine.colors = [color.withAlphaComponent(0).cgColor, color.cgColor, color.withAlphaComponent(0).cgColor]
+            }
+            track.addSublayer(shine)
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { track.removeFromSuperlayer() }
+            if Motion.isReduced {
+                shine.frame = track.bounds
+                shine.colors = shine.colors.map { [$0[0], $0[1], $0[1], $0[2]] } ?? []
+                let fade = CAKeyframeAnimation(keyPath: "opacity")
+                fade.values = [0, 1, 0]
+                fade.duration = 0.6
+                shine.opacity = 0
+                shine.add(fade, forKey: "glint")
+            } else {
+                let width = edge.width * 0.3
+                shine.frame = CGRect(x: -width, y: 0, width: width, height: edge.height)
+                let run = CABasicAnimation(keyPath: "position.x")
+                run.fromValue = -width / 2
+                run.toValue = edge.width + width / 2
+                run.duration = 0.6
+                run.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                shine.position.x = edge.width + width / 2
+                shine.add(run, forKey: "glint")
+            }
+            layer.addSublayer(track)
+            CATransaction.commit()
+            Log.info("Panel: glint on another display")
+        }
     }
 
     /// Down from under the menu bar a little past `frame`, then back up into
@@ -332,6 +403,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func close(reason: String) {
         guard isOpen else { return }
+        peek = nil  // lifted by a push: it goes on up from there
         isOpen = false
         openDisplay = nil
         stopWatchingClicks()
@@ -354,6 +426,76 @@ final class PanelController: NSObject, NSWindowDelegate {
             MainActor.assumeIsolated { self?.finishClosing() }
         })
         Log.info("Panel closed (\(reason))")
+    }
+
+    // MARK: Following a pull or a push
+
+    /// A pull down at the top edge, part of the way (`fraction` of it): the
+    /// panel's bottom peeks out from under the menu bar as far as the fingers
+    /// have gone, without opening (no keyboard, nothing marked seen). Not
+    /// with Reduce Motion on, taken out, or already open.
+    func peekOpen(_ fraction: Double, on screen: NSScreen) {
+        guard !Motion.isReduced, !isOut, !isOpen else { return }
+        if case .closing? = peek { return endPeek() }
+        let home: CGRect
+        if case .opening(let display, let place)? = peek, display == screen.displayID {
+            home = place
+        } else {
+            home = windowFrame(on: screen)
+            slides += 1
+            panel.setFrame(PanelGeometry.hiddenFrame(for: home), display: false)
+            panel.alphaValue = 1
+            panel.orderFrontRegardless()
+            peek = .opening(display: screen.displayID, home: home)
+        }
+        let shown = Self.peekDistance * min(CGFloat(fraction), 1)
+        panel.setFrame(PanelGeometry.hiddenFrame(for: home).offsetBy(dx: 0, dy: -shown), display: true)
+    }
+
+    /// A push up at the top edge, part of the way: the open panel lifts
+    /// toward the menu bar as far as the fingers have gone.
+    func peekClosed(_ fraction: Double) {
+        guard !Motion.isReduced, !isOut, isOpen else { return }
+        if case .opening? = peek { return endPeek() }
+        let home: CGRect
+        if case .closing(let place)? = peek {
+            home = place
+        } else {
+            guard let screen = panel.screen else { return }
+            home = windowFrame(on: screen)
+            slides += 1  // a settle still running would pull it back down
+            peek = .closing(home: home)
+        }
+        panel.setFrame(home.offsetBy(dx: 0, dy: Self.peekDistance * min(CGFloat(fraction), 1)), display: true)
+    }
+
+    /// Stopped short (the fingers lifted, or turned back): back under the
+    /// menu bar, or back down into place.
+    func endPeek() {
+        guard let ending = peek else { return }
+        peek = nil
+        switch ending {
+        case .opening(_, let home):
+            guard !isOpen else { return }
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.18
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(PanelGeometry.hiddenFrame(for: home), display: true)
+            }, completionHandler: { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.isOpen, self.peek == nil else { return }
+                    self.panel.orderOut(nil)
+                }
+            })
+        case .closing(let home):
+            guard isOpen else { return }
+            slides += 1
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.2
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrame(home, display: true)
+            }
+        }
     }
 
     /// The notes cat waves bye-bye once items dragged out of a shelf leave the
@@ -408,8 +550,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func finishClosing() {
-        // Reopened while the close animation ran: leave it up.
-        guard !isOpen else { return }
+        // Reopened (or peeking out again) while the close animation ran: leave it up.
+        guard !isOpen, peek == nil else { return }
         panel.orderOut(nil)
         // A window closed goes back under the menu bar for next time.
         if isOut {
@@ -700,6 +842,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         background.wantsLayer = true
         background.layer?.cornerRadius = 16
         background.layer?.masksToBounds = true
+        backdrop = background
 
         // Stash (55%) and Notes each on their own card, with a small gap.
         for (card, content) in [(stashCard, stash.view), (notesCard, notes.view)] {

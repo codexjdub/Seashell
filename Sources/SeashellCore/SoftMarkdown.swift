@@ -39,9 +39,9 @@ public enum SoftMarkdown {
 
     // Up to three spaces, then one to six #s, then a space or the end of the line.
     private static let heading = try! NSRegularExpression(pattern: #"^ {0,3}(#{1,6})(?=[ \t]|$)"#)
-    // Indentation, then a bullet or a number, then a space; a to-do's box after a bullet.
+    // Indentation, then a bullet or a number, then a space; a to-do's box after that.
     private static let listMarker = try! NSRegularExpression(pattern: #"^[ \t]*([-*+]|[0-9]{1,9}[.)])[ \t]"#)
-    private static let box = try! NSRegularExpression(pattern: #"^[ \t]*[-*+] (\[[ xX]\])(?=[ \t]|$)"#)
+    private static let box = try! NSRegularExpression(pattern: #"^[ \t]*(?:[-*+]|[0-9]{1,9}[.)]) (\[[ xX]\])(?=[ \t]|$)"#)
     private static let code = try! NSRegularExpression(pattern: #"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)"#)
     // Marks that open and close: not next to a space on the inside, and an
     // underscore not inside a word (snake_case stays plain), nor a star.

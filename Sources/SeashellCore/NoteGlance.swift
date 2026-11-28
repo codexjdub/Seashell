@@ -57,6 +57,7 @@ public struct NoteGlance: Equatable, Sendable {
 public struct NoteTips: Sendable {
     public static let all = [
         "- [ ] makes a to-do",
+        "⌘↩ ticks a to-do",
         "⌥↑ ⌥↓ move lines",
         "⇧⌘L turns lines into to-dos",
         "Tab nests a list item",

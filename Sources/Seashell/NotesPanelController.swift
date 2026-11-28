@@ -474,6 +474,7 @@ final class NotesPanelController: NSViewController {
         updatePlaceholder()
         focusEditor()
         cat.react(.newNote)
+        Sounds.play(.newNote)
     }
 
     /// After the editor saved: a new note got its file (named after its first
@@ -728,6 +729,7 @@ final class NotesPanelController: NSViewController {
         do {
             try store.library.delete(target)
             cat.react(.trashed)
+            Sounds.play(.trashed)
         } catch {
             Alerts.showError("Couldn’t move “\(target.title)” to the Trash", error)
         }
@@ -746,7 +748,7 @@ extension NotesPanelController: NSTextViewDelegate {
         editor.textChanged()
         let textView = editor.textView
         // A ticked to-do gets its own reaction (`onTick`).
-        if !textView.isTickingByClick {
+        if !textView.isTicking {
             cat.typed(caret: textView.firstRect(forCharacterRange: textView.selectedRange(), actualRange: nil))
         }
         if editor.note == nil, !isDraft {
@@ -877,6 +879,7 @@ extension NotesPanelController: NSTableViewDataSource, NSTableViewDelegate {
             let created = try store.library.create(text: text)
             store.reload()
             open(created)
+            Sounds.play(.newNote)
             return true
         } catch {
             Alerts.showError("Couldn’t create a note from the dropped text", error)

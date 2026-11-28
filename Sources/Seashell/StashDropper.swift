@@ -313,6 +313,7 @@ final class StashDropper {
     /// so until then ⌘Z keeps them. Should Seashell stop before then, they're
     /// still on their shelves. The names, for the pill.
     func moveToTrash(_ urls: [URL]) -> [String] {
+        if !urls.isEmpty { Sounds.play(.trashed) }
         let step = history.begin()
         for url in urls { step.record(.heldForTrash(url)) }
         waitingForTrash.formUnion(urls)

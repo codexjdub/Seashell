@@ -46,10 +46,37 @@ struct ArrivalsTests {
     @Test func seeingThemClearsThem() throws {
         try folder.file("Stash/Main/new.txt")
         store.reload()
-        store.markArrivalsSeen()
+        store.markArrivalsSeen(["Main": ["new.txt"]])
         #expect(store.arrivals.isEmpty)
         store.reload()
         #expect(store.arrivals.isEmpty, "still seen after another look")
+    }
+
+    @Test func aShelfNotLookedAtKeepsWhatsNew() throws {
+        try folder.folder("Stash/Work")
+        store.reload()
+        try folder.file("Stash/Main/new.txt")
+        try folder.file("Stash/Work/also new.txt")
+        store.reload()
+        store.markArrivalsSeen(["Main": ["new.txt"]])
+        #expect(store.arrivals == ["Work": ["also new.txt"]])
+    }
+
+    @Test func whatCameAfterTheLookIsStillNew() throws {
+        try folder.file("Stash/Main/seen.txt")
+        try folder.file("Stash/Main/later.txt")
+        store.reload()
+        store.markArrivalsSeen(["Main": ["seen.txt"], "Trip": ["gone.txt"]])
+        #expect(store.arrivals == ["Main": ["later.txt"]])
+    }
+
+    @Test func theSummarySaysHowManyWhereInTabOrder() {
+        let arrivals: [String: Set<String>] = ["Trip": ["a"], "Work": ["b", "c"], "Main": []]
+        #expect(ArrivalSummary.text(arrivals, order: ["Main", "Work", "Trip"]) == "2 new on Work, 1 on Trip")
+        #expect(ArrivalSummary.text(["Main": ["a"]], order: ["Main"]) == "1 new on Main")
+        #expect(ArrivalSummary.text(["Elsewhere": ["a"]], order: ["Main"]) == "1 new on Elsewhere")
+        #expect(ArrivalSummary.text([:], order: ["Main"]) == nil)
+        #expect(ArrivalSummary.text(["Main": []], order: ["Main"]) == nil)
     }
 
     @Test func oneGoneAgainIsntNewAnyMore() throws {

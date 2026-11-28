@@ -64,6 +64,14 @@ final class SealView: NSView {
             all.allObjects.forEach { $0.updatePearl(animated: true) }
         }
     }
+    /// What's new, in a line ("2 new on Work, 1 on Trip"): under a shell
+    /// button's own tooltip, and read by VoiceOver.
+    static var news: String? {
+        didSet {
+            guard news != oldValue else { return }
+            all.allObjects.forEach { $0.updateToolTip() }
+        }
+    }
     /// Read Aloud is reading: every shell breathes.
     static var isBreathing = false {
         didSet {
@@ -83,12 +91,15 @@ final class SealView: NSView {
     private weak var target: AnyObject?
     private let action: Selector?
     private var isLeaning = false
+    /// Its tooltip without what's new.
+    private let baseToolTip: String?
 
     init(target: AnyObject?, action: Selector?, toolTip: String?) {
         self.target = target
         self.action = action
+        baseToolTip = toolTip
         super.init(frame: .zero)
-        self.toolTip = toolTip
+        updateToolTip()
         wantsLayer = true
         shell.contentsGravity = .resizeAspect
         layer?.addSublayer(shell)
@@ -172,9 +183,15 @@ final class SealView: NSView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { action == nil ? .image : .button }
     override func accessibilityLabel() -> String? {
-        let name = toolTip ?? "Seashell"
-        return Self.showsPearl ? "\(name), something new has arrived" : name
+        let name = baseToolTip ?? "Seashell"
+        guard Self.showsPearl else { return name }
+        return "\(name), \(Self.news ?? "something new has arrived")"
     }
+
+    private func updateToolTip() {
+        toolTip = baseToolTip.map { base in Self.news.map { "\(base)\n\($0)" } ?? base }
+    }
+
     override func accessibilityPerformPress() -> Bool {
         guard action != nil else { return false }
         perform()
@@ -185,6 +202,7 @@ final class SealView: NSView {
 
     /// The shells in `window` (where a drop landed, or ⌘Z was pressed) react.
     static func react(_ reaction: Reaction, in window: NSWindow?) {
+        if reaction == .catchDrop { Sounds.play(.landed) }
         guard let window else { return }
         all.allObjects.filter { $0.window === window }.forEach { $0.play(reaction) }
     }

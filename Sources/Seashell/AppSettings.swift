@@ -18,6 +18,7 @@ final class AppSettings {
         static let shakeIgnoredApps = "shakeIgnoredApps"
         static let panelShortcut = "panelShortcut"
         static let showsNotesCat = "showsNotesCat"
+        static let playsSounds = "playsSounds"
     }
 
     var theme: Theme {
@@ -66,6 +67,15 @@ final class AppSettings {
         }
     }
 
+    /// Soft sounds when something lands, goes to the Trash, or a to-do list is
+    /// done; the cat's while the notes cat is on. On at first.
+    var playsSounds: Bool {
+        didSet {
+            UserDefaults.standard.set(playsSounds, forKey: Key.playsSounds)
+            Log.info(playsSounds ? "Sounds: on" : "Sounds: off")
+        }
+    }
+
     /// Apps (bundle IDs) in which shakes are ignored, for both the drop shelf and
     /// the grab shelf: drawing apps and games move the pointer fast on purpose.
     var shakeIgnoredApps: [String] {
@@ -97,6 +107,7 @@ final class AppSettings {
         shakeIgnoredApps = UserDefaults.standard.stringArray(forKey: Key.shakeIgnoredApps) ?? []
         panelShortcut = Self.load(Key.panelShortcut) ?? .standard
         showsNotesCat = UserDefaults.standard.bool(forKey: Key.showsNotesCat)
+        playsSounds = UserDefaults.standard.object(forKey: Key.playsSounds) as? Bool ?? true
     }
 
     private static func load<Value: RawRepresentable>(_ key: String) -> Value? where Value.RawValue == String {

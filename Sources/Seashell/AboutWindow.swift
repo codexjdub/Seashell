@@ -80,8 +80,14 @@ final class AboutWindow: NSObject {
             .compactMap { $0 }.joined(separator: " · "))
         copyright.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         copyright.textColor = .tertiaryLabelColor
+        // The notes cat's sounds (Resources/CatSounds). CC0, so thanks, not a requirement.
+        let catSounds = NSTextField(wrappingLabelWithString: "Cat sounds from Freesound: steffcaffrey, Breviceps, Countrygirls13, MBPL and tuberatanka")
+        catSounds.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        catSounds.textColor = .tertiaryLabelColor
+        catSounds.alignment = .center
+        catSounds.preferredMaxLayoutWidth = 260
 
-        let stack = NSStackView(views: [icon, name, versionLabel, blurb, link, updates, copyright])
+        let stack = NSStackView(views: [icon, name, versionLabel, blurb, link, updates, copyright, catSounds])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 4

@@ -125,6 +125,9 @@ final class GrabShelf: NSObject, NSCollectionViewDataSource, NSCollectionViewDel
         }
     }
     private(set) var isShowing = false
+    /// Counts showings, so a fold still running when it shows again doesn't
+    /// put it away afterwards.
+    private var showings = 0
     /// Moving away doesn't count until then: the end of the shake itself can
     /// carry the pointer off before you reach for the shelf.
     private var shownAt = ContinuousClock.now
@@ -144,6 +147,8 @@ final class GrabShelf: NSObject, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     func show(at point: NSPoint) {
+        showings += 1
+        stopFolding()
         items = store.recentItems(limit: Self.maxItems)
         title.font = UIScale.font(13, weight: .semibold)
         emptyLabel.font = UIScale.font(13)
@@ -157,6 +162,7 @@ final class GrabShelf: NSObject, NSCollectionViewDataSource, NSCollectionViewDel
         isShowing = true
         shownAt = .now
         watchForLeaving()
+        fanOut(from: point)
         Log.info("⌥-shake: grab shelf shown with \(items.count) item\(items.count == 1 ? "" : "s")")
     }
 
@@ -164,8 +170,116 @@ final class GrabShelf: NSObject, NSCollectionViewDataSource, NSCollectionViewDel
         guard isShowing else { return }
         isShowing = false
         stopWatching()
-        panel.orderOut(nil)
+        foldAway(toward: NSEvent.mouseLocation)
         Log.info("Grab shelf hidden (\(reason))")
+    }
+
+    // MARK: Fanning out and folding away
+
+    private var cells: [StashItemCell] {
+        (0..<items.count).compactMap { grid.item(at: IndexPath(item: $0, section: 0)) as? StashItemCell }
+    }
+
+    /// Where on the grid a screen point is, kept inside it: the tiles come
+    /// from (and go to) the side of the shelf nearest the pointer.
+    private func gridPoint(nearest point: NSPoint) -> NSPoint {
+        let inWindow = panel.convertPoint(fromScreen: point)
+        let inGrid = grid.convert(inWindow, from: nil)
+        let bounds = grid.bounds
+        return NSPoint(x: min(max(inGrid.x, bounds.minX), bounds.maxX), y: min(max(inGrid.y, bounds.minY), bounds.maxY))
+    }
+
+    /// From `point` (in the grid) to the middle of `cell`, as its layer moves:
+    /// small at `point`, and the layer's own transform once there.
+    private func transform(of cell: StashItemCell, atPoint point: NSPoint) -> CATransform3D? {
+        guard let layer = cell.view.layer else { return nil }
+        let frame = cell.view.frame
+        let dx = point.x - frame.midX
+        // How far up, in the grid's terms (flipped, y grows down), then in its layer's.
+        let up = (point.y - frame.midY) * (grid.isFlipped ? -1 : 1)
+        let dy = up * Motion.upward(for: layer)
+        return CATransform3DConcat(Motion.transform(for: layer, scale: 0.2), CATransform3DMakeTranslation(dx, dy, 0))
+    }
+
+    /// Each tile flies out from the pointer's side to its place, one after
+    /// another with a small overshoot; the shelf around them fades in.
+    /// They can be grabbed meanwhile (only their pictures move).
+    private func fanOut(from point: NSPoint) {
+        guard !Motion.isReduced else { return }
+        panel.alphaValue = 0
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.12
+            panel.animator().alphaValue = 1
+        }
+        grid.layoutSubtreeIfNeeded()
+        let start = gridPoint(nearest: point)
+        let now = CACurrentMediaTime()
+        for (index, cell) in cells.enumerated() {
+            guard let layer = cell.view.layer, let from = transform(of: cell, atPoint: start) else { continue }
+            let move = CABasicAnimation(keyPath: "transform")
+            move.fromValue = NSValue(caTransform3D: from)
+            move.toValue = NSValue(caTransform3D: layer.transform)
+            move.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 1.3, 0.5, 1)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.12
+            let group = CAAnimationGroup()
+            group.animations = [move, fade]
+            group.duration = 0.3
+            group.beginTime = now + Double(index) * 0.025
+            group.fillMode = .backwards
+            layer.add(group, forKey: "fan")
+        }
+    }
+
+    /// The tiles fold back toward the pointer's side, last first, the shelf
+    /// fades, and then it goes. At once with Reduce Motion on.
+    private func foldAway(toward point: NSPoint) {
+        let cells = self.cells
+        guard !Motion.isReduced, !cells.isEmpty, panel.isVisible else { return panel.orderOut(nil) }
+        panel.ignoresMouseEvents = true
+        let end = gridPoint(nearest: point)
+        let now = CACurrentMediaTime()
+        let step = 0.015, length = 0.16
+        for (order, cell) in cells.reversed().enumerated() {
+            guard let layer = cell.view.layer, let to = transform(of: cell, atPoint: end) else { continue }
+            layer.removeAnimation(forKey: "fan")
+            let move = CABasicAnimation(keyPath: "transform")
+            move.fromValue = NSValue(caTransform3D: layer.presentation()?.transform ?? layer.transform)
+            move.toValue = NSValue(caTransform3D: to)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1
+            fade.toValue = 0
+            let group = CAAnimationGroup()
+            group.animations = [move, fade]
+            group.duration = length
+            group.beginTime = now + Double(order) * step
+            group.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            group.fillMode = .both
+            group.isRemovedOnCompletion = false
+            layer.add(group, forKey: "fold")
+        }
+        let total = length + Double(cells.count - 1) * step
+        let showing = showings
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = total
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.7, 0, 1, 1)
+            panel.animator().alphaValue = 0
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(total + 0.02))
+            guard let self, showings == showing, !isShowing else { return }
+            panel.orderOut(nil)
+            stopFolding()
+        }
+    }
+
+    /// Ready to show again: whole, and taking clicks.
+    private func stopFolding() {
+        grid.visibleItems().forEach { $0.view.layer?.removeAnimation(forKey: "fold") }
+        panel.alphaValue = 1
+        panel.ignoresMouseEvents = false
     }
 
     /// Shows `items` and sizes the window to fit them all.

@@ -37,25 +37,31 @@ final class TipsWindow: NSObject {
         onOpenPanel?()
     }
 
-    private static func tips() -> [(symbol: String, title: String, detail: String)] {
+    private static func tips() -> [(drawing: TipDrawing.Kind, title: String, detail: String)] {
         let shortcut = AppSettings.shared.panelShortcut
+        // With none set, the one it starts with.
+        let keys: [String] = switch shortcut {
+        case .controlOptionCommandS: ["⌃", "⌥", "⌘", "S"]
+        case .controlOptionZ: ["⌃", "⌥", "Z"]
+        case .controlOptionS, .off: ["⌃", "⌥", "S"]
+        }
         return [
-            ("arrow.down.to.line", "Pull down at the top edge",
+            (.pullDown, "Pull down at the top edge",
              "With the pointer at the very top of the screen, scroll down (two fingers, or the wheel) to open the panel. Push up to close it."),
-            ("hand.draw", "Shake while dragging",
+            (.shake, "Shake while dragging",
              "Shake a file, text or link as you drag it, and your shelves pop up to drop it on."),
-            ("option", "⌥-shake to grab",
+            (.grab, "⌥-shake to grab",
              "Hold ⌥ and shake the pointer to see your most recent items, then drag one out."),
-            ("keyboard", shortcut == .off ? "Keyboard shortcut" : shortcut.name,
+            (.shortcut(keys), shortcut == .off ? "Keyboard shortcut" : shortcut.name,
              shortcut == .off ? "Set one in Settings to open the panel from any app."
                               : "Opens and closes the panel from any app. Change it in Settings."),
-            ("rectangle.portrait.on.rectangle.portrait", "Tear off a shelf",
+            (.tearOff, "Tear off a shelf",
              "Drag a shelf’s tab out of the panel to keep it in its own window."),
-            ("menubar.arrow.up.rectangle", "Drop on the menu bar icon",
+            (.menuBarDrop, "Drop on the menu bar icon",
              "Anything dropped on Seashell’s icon goes into Main."),
-            ("contextualmenu.and.cursorarrow", "Stash from Finder",
+            (.services, "Stash from Finder",
              "Right-click files and choose Services ▸ Stash in Seashell. Text selected in any app can go there too, or become a note with New Seashell Note."),
-            ("camera.viewfinder", "Screenshots straight to Stash",
+            (.screenshot, "Screenshots straight to Stash",
              "Press ⇧⌘5. In the toolbar near the bottom of the screen, click Options, choose Other Location… and pick \(FolderLocation.mainShelfInFinder)."),
         ]
     }
@@ -76,24 +82,21 @@ final class TipsWindow: NSObject {
         subtitle.preferredMaxLayoutWidth = 420
 
         let rows = Self.tips().map { tip -> NSView in
-            let symbol = NSImageView(image: NSImage(systemSymbolName: tip.symbol, accessibilityDescription: nil) ?? NSImage())
-            symbol.symbolConfiguration = .init(pointSize: 20, weight: .regular)
-            symbol.contentTintColor = .controlAccentColor
-            symbol.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([symbol.widthAnchor.constraint(equalToConstant: 30)])
+            // Each tip shown as a little drawing of it, looping.
+            let drawing = TipDrawing(tip.drawing)
             let heading = NSTextField(labelWithString: tip.title)
             heading.font = .systemFont(ofSize: 13, weight: .semibold)
             let detail = NSTextField(wrappingLabelWithString: tip.detail)
             detail.textColor = .secondaryLabelColor
-            detail.preferredMaxLayoutWidth = 370
+            detail.preferredMaxLayoutWidth = 350
             let text = NSStackView(views: [heading, detail])
             text.orientation = .vertical
             text.alignment = .leading
             text.spacing = 2
-            let row = NSStackView(views: [symbol, text])
+            let row = NSStackView(views: [drawing, text])
             row.orientation = .horizontal
             row.alignment = .top
-            row.spacing = 10
+            row.spacing = 12
             return row
         }
         let list = NSStackView(views: rows)

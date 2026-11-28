@@ -12,6 +12,8 @@ import SeashellCore
 /// - Return continues a list (bullets, numbers, to-dos); on an empty item it
 ///   moves out a level or ends the list.
 /// - Tab and ⇧Tab move list lines in and out; ⇧⌘L makes or unmakes to-dos.
+/// - ⌘Return (Toggle Task, as in Obsidian) ticks the to-do, or gives the line
+///   a box; it and ⇧⌘L are in the right-click menu's Format submenu too.
 /// - ⌥↑ and ⌥↓ move the line, or the selected lines, up and down (instead
 ///   of jumping to a paragraph's start or end); numbered items keep counting,
 ///   and the lines glide into place.
@@ -19,10 +21,10 @@ import SeashellCore
 /// Esc goes to the window (the panel saves and closes) instead of the text
 /// view's usual "suggest completions".
 final class NoteTextView: NSTextView, NSTextStorageDelegate {
-    /// A to-do was ticked with a click; true if every to-do in the note is now done.
+    /// A to-do was ticked with a click or ⌘Return; true if every to-do in the note is now done.
     var onTick: ((_ allDone: Bool) -> Void)?
-    /// While a click ticks or unticks a to-do: the text changes, but nothing was typed.
-    private(set) var isTickingByClick = false
+    /// While a click or ⌘Return ticks or unticks to-dos: the text changes, but nothing was typed.
+    private(set) var isTicking = false
 
     static func make() -> NoteTextView {
         let editor = NoteTextView()
@@ -142,18 +144,35 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         if event.clickCount == 1, event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
            let item = checklistItem(at: event) {
             window?.makeFirstResponder(self)
-            isTickingByClick = true
+            isTicking = true
             apply(Checklist.toggle(item))
-            isTickingByClick = false
-            if !item.isDone {
-                let allDone = Checklist.items(in: string).allSatisfy(\.isDone)
-                drawStrike(through: item)
-                if allDone { sendPearls(from: item) }
-                onTick?(allDone)
-            }
+            isTicking = false
+            if !item.isDone { showTicked([item]) }
             return
         }
         super.mouseDown(with: event)
+    }
+
+    /// ⌘Return, Toggle Task: ticks or unticks the to-do, or the selected ones,
+    /// as a click does; a line without a box gets one (Checklist.toggleTask).
+    @objc func toggleTask(_ sender: Any?) {
+        guard !hasMarkedText() else { return }
+        let toggle = Checklist.toggleTask(in: string, selection: selectedRange())
+        isTicking = toggle.ticks
+        apply(toggle.edit)
+        isTicking = false
+        showTicked(toggle.ticking)
+    }
+
+    /// Just ticked, by a click or ⌘Return: the strike sweeps through each, and
+    /// a bell; if that leaves none open, pearls and the chime instead. Then `onTick`.
+    private func showTicked(_ items: [Checklist.Item]) {
+        guard let last = items.last else { return }
+        let allDone = Checklist.items(in: string).allSatisfy(\.isDone)
+        items.forEach(drawStrike(through:))
+        if allDone { sendPearls(from: last) }
+        Sounds.play(allDone ? .allDone : .ticked)
+        onTick?(allDone)
     }
 
     // MARK: Ticking, shown
@@ -510,6 +529,36 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         apply(Checklist.toggleLines(in: string, selection: selectedRange()))
     }
 
+    // MARK: Right-click menu
+
+    private static let formatPart = NSUserInterfaceItemIdentifier("Seashell.Format")
+
+    /// The text view's own menu, with a Format submenu after Paste: Toggle
+    /// Task ⌘↩ and To-do List ⇧⌘L. A menu bar app has no Format menu of its
+    /// own, so this is where they're shown.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let menu = super.menu(for: event) else { return nil }
+        // It may be the same menu as last time.
+        for item in menu.items where item.identifier == Self.formatPart { menu.removeItem(item) }
+        let task = NSMenuItem(title: "Toggle Task", action: #selector(toggleTask(_:)), keyEquivalent: "\r")
+        task.keyEquivalentModifierMask = .command
+        let list = NSMenuItem(title: "To-do List", action: #selector(toggleChecklist(_:)), keyEquivalent: "l")
+        list.keyEquivalentModifierMask = [.command, .shift]
+        let format = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
+        format.submenu = NSMenu(title: "Format")
+        for item in [task, list] {
+            item.target = self
+            format.submenu?.addItem(item)
+        }
+        let line = NSMenuItem.separator()
+        let index = menu.items.firstIndex { $0.action == #selector(NSText.paste(_:)) }.map { $0 + 1 } ?? menu.items.count
+        for (offset, item) in [line, format].enumerated() {
+            item.identifier = Self.formatPart
+            menu.insertItem(item, at: index + offset)
+        }
+        return menu
+    }
+
     /// Makes the change as typing would: ⌘Z takes it back, and it's saved.
     private func apply(_ edit: NoteEdit) {
         guard shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return }
@@ -521,7 +570,7 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
 
 /// Edit shortcuts for Seashell's own windows. A menu bar app has no Edit menu,
 /// which is where text views normally get ⌘X ⌘C ⌘V ⌘A ⌘Z ⇧⌘Z from, so they're
-/// sent by hand to whatever has focus; plus ⇧⌘L for to-dos and ⌘+ / ⌘− / ⌘0
+/// sent by hand to whatever has focus; plus ⌘Return and ⇧⌘L for to-dos and ⌘+ / ⌘− / ⌘0
 /// for the text size.
 @MainActor
 enum EditShortcuts {
@@ -552,6 +601,7 @@ enum EditShortcuts {
         case (.command, "z"): Selector(("undo:"))
         case ([.command, .shift], "z"): Selector(("redo:"))
         case ([.command, .shift], "l"): #selector(NoteTextView.toggleChecklist(_:))
+        case (.command, "\r"), (.command, "\u{3}"): #selector(NoteTextView.toggleTask(_:))  // Return, or Enter on a number pad
         default: nil
         }
         guard let action else { return false }

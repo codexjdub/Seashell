@@ -5,9 +5,35 @@ import AppKit
 /// for light and dark menu bars, drawn in code so it stays sharp at any scale.
 @MainActor
 enum MenuBarIcon {
-    static let image: NSImage = {
+    static let image = make(filled: 0)
+
+    /// While things copy in with the panel closed: the shell filled from the
+    /// bottom, `fraction` of the way up, faintly enough that its ribs show.
+    static func image(filled fraction: Double) -> NSImage {
+        let level = Int((min(1, max(0, fraction)) * Double(fillLevels)).rounded())
+        if let image = filled[level] { return image }
+        let image = make(filled: Double(level) / Double(fillLevels))
+        filled[level] = image
+        return image
+    }
+
+    /// Steps of the fill: as fine as 18 points show.
+    private static let fillLevels = 14
+    private static var filled: [Int: NSImage] = [:]
+
+    private static func make(filled fraction: Double) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            if fraction > 0 {
+                let shell = path(outline)
+                let bounds = shell.bounds
+                let top = bounds.maxY - bounds.height * fraction
+                context.saveGState()
+                shell.addClip()
+                NSColor.black.withAlphaComponent(0.45).setFill()
+                NSRect(x: bounds.minX, y: top, width: bounds.width, height: bounds.maxY - top).fill()
+                context.restoreGState()
+            }
             NSColor.black.set()
             stroke(outline, width: 1.15)
             stroke(ribs, width: 0.85)
@@ -21,7 +47,7 @@ enum MenuBarIcon {
         image.isTemplate = true
         image.accessibilityDescription = "Seashell"
         return image
-    }()
+    }
 
     // Shapes in an 18 × 18 box, y growing downward, from the icon's design
     // (the same scallop geometry as the app icon, simplified to seven lobes).

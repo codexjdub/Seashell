@@ -46,6 +46,7 @@ final class ServiceProvider: NSObject {
             let note = try notesStore.library.create(text: text)
             notesStore.reload()
             panel.open(note: note, reason: "New Seashell Note")
+            Sounds.play(.newNote)
         } catch let failure {
             Alerts.showError("Couldn’t create the note", failure)
         }

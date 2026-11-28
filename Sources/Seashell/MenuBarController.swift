@@ -27,6 +27,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSWindowDelegate, NSDra
         menu.delegate = self
         statusItem.menu = menu
 
+        observeChanges { [weak self] in self?.showCopying() }
+
         // The icon's window forwards drag-and-drop calls to its delegate.
         if let window = statusItem.button?.window {
             window.registerForDraggedTypes(StashDropper.acceptedTypes)
@@ -34,6 +36,28 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSWindowDelegate, NSDra
         } else {
             Log.error("Menu bar icon has no window; dropping onto it won’t work")
         }
+    }
+
+    /// How far the icon is filled, out of 100; nil when it isn't.
+    private var shownPercent: Int?
+
+    /// With the panel closed, the icon fills from the bottom while things copy
+    /// in (see `IncomingCopies`): the panel's tiles show them when it's open.
+    /// Call it when the panel opens or closes; it follows the copies itself.
+    func showCopying() {
+        let fraction = IncomingCopies.shared.fraction
+        // A sliver from the start, so it shows something is coming.
+        let percent = panel.isOpen ? nil : fraction.map { max(15, Int(($0 * 100).rounded(.down))) }
+        guard percent != shownPercent, let button = statusItem.button else { return }
+        shownPercent = percent
+        button.image = percent.map { MenuBarIcon.image(filled: Double($0) / 100) } ?? MenuBarIcon.image
+        button.setAccessibilityValue(fraction.map { "Copying in, \(Int(($0 * 100).rounded(.down)))%" })
+    }
+
+    /// The icon's place on screen, while it's showing (not with the menu bar hidden).
+    var iconFrame: NSRect? {
+        guard let window = statusItem.button?.window, window.isVisible, window.occlusionState.contains(.visible) else { return nil }
+        return window.frame
     }
 
     /// Whether `point` (screen coordinates) is on the menu bar icon.

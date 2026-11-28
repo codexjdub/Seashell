@@ -10,7 +10,8 @@ public final class StashStore {
     public private(set) var shelves: [Shelf] = []
     /// Keyed by shelf name, which is unique within Stash and doesn't depend on how a path is spelled.
     private var itemsByShelf: [String: [StashItem]] = [:]
-    /// Items that turned up since `markArrivalsSeen()`, by shelf name, that
+    /// Items that turned up and haven't been seen in the panel yet
+    /// (`markArrivalsSeen(_:)`), by shelf name, that
     /// Seashell on this Mac didn't put there: saved from an iPhone or another
     /// Mac, or added in Finder. Counted from launch, on shelves already known
     /// (a shelf renamed here would otherwise arrive whole).
@@ -81,9 +82,16 @@ public final class StashStore {
         "\(url.deletingLastPathComponent().lastPathComponent)/\(url.lastPathComponent)"
     }
 
-    /// The panel has been opened: nothing counts as new any more.
-    public func markArrivalsSeen() {
-        if !arrivals.isEmpty { arrivals = [:] }
+    /// What the panel showed while it was open, by shelf name, no longer
+    /// counts as new. What arrived on shelves it didn't show (or after it
+    /// showed them) stays new until it does.
+    public func markArrivalsSeen(_ seen: [String: Set<String>]) {
+        var left = arrivals
+        for (shelf, names) in seen {
+            guard let unseen = left[shelf]?.subtracting(names) else { continue }
+            left[shelf] = unseen.isEmpty ? nil : unseen
+        }
+        if left != arrivals { arrivals = left }
     }
 
     /// The most recently added items across every shelf, newest first: what the

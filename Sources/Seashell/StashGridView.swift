@@ -23,30 +23,33 @@ final class StashGridView: NSCollectionView {
     override var acceptsFirstResponder: Bool { true }
 
     /// Dragging across empty space selects, also in a window that moves by its
-    /// background (the panel taken out, a tear-off); otherwise the drag would
-    /// move the window instead. The tiles inside follow the grid.
+    /// background (the panel taken out); otherwise the drag would move the
+    /// window instead. The tiles inside follow the grid.
     override var mouseDownCanMoveWindow: Bool { false }
 
     /// Reloads to show `items`, keeping selected whichever items were selected
     /// before (`old`, what it showed until now): reloading clears the selection.
     /// `byName`: the shelf itself was just renamed, so its items have moved to
     /// a folder of another name. `landing`: tiles for items that weren't in
-    /// `old` spring in, if the grid is on screen (not for another shelf shown).
+    /// `old` spring in, if the grid is on screen (not for another shelf shown),
+    /// and several at once say how many ("+3").
     func reload(showing items: [StashItem], after old: [StashItem], byName: Bool = false, landing: Bool = true) {
         let key: (StashItem) -> String = byName ? { $0.name } : { $0.url.path(percentEncoded: false) }
-        let selected = Set(selectionIndexPaths.compactMap { old.indices.contains($0.item) ? key(old[$0.item]) : nil })
+        let selected = Set(selectedItemIndexes.compactMap { old.indices.contains($0) ? key(old[$0]) : nil })
         reloadData()
-        let again = items.indices.filter { selected.contains(key(items[$0])) }.map { IndexPath(item: $0, section: 0) }
+        let again = items.indices.filter { selected.contains(key(items[$0])) }.map { IndexPath(item: $0, section: itemSection) }
         selectItems(at: Set(again), scrollPosition: [])
 
-        guard landing, window?.isVisible == true, !Motion.isReduced else { return }
+        guard landing, window?.isVisible == true else { return }
         let before = Set(old.map(key))
         let arrived = items.indices.filter { !before.contains(key(items[$0])) }
         guard !arrived.isEmpty else { return }
         layoutSubtreeIfNeeded()  // makes the tiles now, to animate
-        for index in arrived {
-            (item(at: IndexPath(item: index, section: 0)) as? StashItemCell)?.land()
-        }
+        let cells = arrived.compactMap { item(at: IndexPath(item: $0, section: itemSection)) as? StashItemCell }
+        if !Motion.isReduced { cells.forEach { $0.land() } }
+        // Several at once: how many, above the first in view.
+        guard arrived.count > 1, let first = cells.first(where: { visibleRect.intersects($0.view.frame) }) else { return }
+        TileTag.show("+\(arrived.count)", above: first.view.frame, in: self)
     }
 
     /// Copied: each of these tiles sends out a ring, and "Copied" shows above
@@ -56,14 +59,80 @@ final class StashGridView: NSCollectionView {
             .filter { visibleRect.intersects($0.view.frame) }
         cells.forEach { $0.sendRing() }
         guard let first = cells.first else { return }
-        CopiedTag.show(above: first.view.frame, in: self)
+        TileTag.show("Copied", above: first.view.frame, in: self)
     }
 
     /// Where the tile for item `index` is on screen, if it's in view.
     func screenRect(ofItemAt index: Int) -> NSRect? {
-        guard let window, let tile = item(at: IndexPath(item: index, section: 0))?.view.frame,
+        guard let window, let tile = item(at: IndexPath(item: index, section: itemSection))?.view.frame,
               visibleRect.intersects(tile) else { return nil }
         return window.convertToScreen(convert(tile, to: nil))
+    }
+
+    /// The selected items, by their place among the items, in order.
+    var selectedItemIndexes: [Int] {
+        selectionIndexPaths.filter { $0.section == itemSection }.map(\.item).sorted()
+    }
+
+    /// An item's tile is at `point`, not a copy's on its way in.
+    private func isItem(at point: NSPoint) -> Bool {
+        indexPathForItem(at: point)?.section == itemSection
+    }
+
+    // MARK: Copies on their way in
+
+    /// Where this is on (the panel and tear-offs), what's still copying into
+    /// the shelf after a moment shows first, in a section of its own.
+    var showsCopies = false {
+        didSet { if showsCopies { register(CopyingCell.self, forItemWithIdentifier: CopyingCell.identifier) } }
+    }
+    /// The items' section: after the copies', where they show.
+    var itemSection: Int { showsCopies ? 1 : 0 }
+    /// What the copies' tiles show, newest first.
+    private(set) var copies: [IncomingCopy] = []
+    private var copiesShown: Set<UUID> = []
+
+    /// Catches up with what's copying into the shelf called `shelf` that isn't
+    /// among `items` yet (one that's landed stays until its item shows). How
+    /// far along they are shows at once; returns whether tiles came or went,
+    /// for the caller to reload them (`reloadCopies`, or everything).
+    func updateCopies(into shelf: String, apartFrom items: [StashItem]) -> Bool {
+        guard showsCopies else { return false }
+        let names = Set(items.map(\.name))
+        let now = IncomingCopies.shared.copies(into: shelf).filter { !names.contains($0.name) }
+        let changed = now.map(\.id) != copies.map(\.id)
+        copies = now
+        copiesShown.formIntersection(now.map(\.id))
+        if !changed {
+            for case let cell as CopyingCell in visibleItems() {
+                if let copy = now.first(where: { $0.id == cell.copyID }) { cell.update(copy) }
+            }
+        }
+        return changed
+    }
+
+    /// Reloads just the copies' tiles: the items' stay as they are, selected or not.
+    func reloadCopies() {
+        guard showsCopies else { return }
+        if numberOfSections > 1 { reloadSections(IndexSet(integer: 0)) } else { reloadData() }
+    }
+
+    /// The tile for the copy at `indexPath`, in the copies' section. A new one fades in.
+    func copyCell(at indexPath: IndexPath) -> NSCollectionViewItem {
+        let cell = makeItem(withIdentifier: CopyingCell.identifier, for: indexPath)
+        let copy = copies[indexPath.item]
+        (cell as? CopyingCell)?.show(copy, appearing: copiesShown.insert(copy.id).inserted)
+        return cell
+    }
+
+    /// The flow layout's insets for `section`: none for the copies' while there
+    /// aren't any, so the items sit as they would without them; with some, a
+    /// row's spacing between them and the items.
+    func inset(forSection section: Int, normally inset: NSEdgeInsets, lineSpacing: CGFloat) -> NSEdgeInsets {
+        guard showsCopies, !copies.isEmpty else { return section == itemSection ? inset : NSEdgeInsetsZero }
+        var inset = inset
+        if section == itemSection { inset.top = lineSpacing } else { inset.bottom = 0 }
+        return inset
     }
 
     /// The grab shelf is never the key window: the first click must start a drag.
@@ -86,7 +155,7 @@ final class StashGridView: NSCollectionView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        doubleClickStart = event.clickCount == 2 && indexPathForItem(at: point) != nil ? point : nil
+        doubleClickStart = event.clickCount == 2 && isItem(at: point) ? point : nil
         super.mouseDown(with: event)
     }
 
@@ -97,7 +166,7 @@ final class StashGridView: NSCollectionView {
         guard let start = doubleClickStart else { return }
         doubleClickStart = nil
         let point = convert(event.locationInWindow, from: nil)
-        if hypot(point.x - start.x, point.y - start.y) <= 4, indexPathForItem(at: point) != nil { onOpen?() }
+        if hypot(point.x - start.x, point.y - start.y) <= 4, isItem(at: point) { onOpen?() }
     }
 
     // MARK: Hover
@@ -159,7 +228,8 @@ final class StashGridView: NSCollectionView {
 
     /// Right-clicking an item that isn't selected selects just that item first, like Finder.
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard let indexPath = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return nil }
+        guard let indexPath = indexPathForItem(at: convert(event.locationInWindow, from: nil)),
+              indexPath.section == itemSection else { return nil }
         if !selectionIndexPaths.contains(indexPath) {
             deselectAll(nil)
             selectItems(at: [indexPath], scrollPosition: [])
@@ -551,13 +621,15 @@ final class StashItemCell: NSCollectionViewItem {
     }
 }
 
-/// "Copied", in a small accent-colored tag above a tile: it rises a little
-/// and fades. With Reduce Motion on, it shows and goes where it is.
+/// A word in a small accent-colored tag above a tile ("Copied", or "+3" for
+/// several items landing): it rises a little and fades. With Reduce Motion
+/// on, it shows and goes where it is.
 @MainActor
-final class CopiedTag: NSView {
-    private let label = NSTextField(labelWithString: "Copied")
+final class TileTag: NSView {
+    private let label: NSTextField
 
-    private init() {
+    private init(_ text: String) {
+        label = NSTextField(labelWithString: text)
         super.init(frame: .zero)
         wantsLayer = true
         label.font = UIScale.font(11, weight: .semibold)
@@ -580,8 +652,8 @@ final class CopiedTag: NSView {
 
     /// Over the tile at `tile` (in `grid`'s coordinates), or just inside its
     /// top if the row above is out of view.
-    static func show(above tile: NSRect, in grid: NSView) {
-        let tag = CopiedTag()
+    static func show(_ text: String, above tile: NSRect, in grid: NSView) {
+        let tag = TileTag(text)
         let text = tag.label.frame.size
         let size = NSSize(width: (text.width + 14).rounded(), height: (text.height + 4).rounded())
         tag.label.frame.origin = NSPoint(x: ((size.width - text.width) / 2).rounded(), y: ((size.height - text.height) / 2).rounded())

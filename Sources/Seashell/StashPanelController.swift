@@ -44,12 +44,21 @@ final class StashPanelController: NSViewController {
     /// Another shelf is being shown: its tiles don't spring in.
     private var isSwitchingShelf = false
     private var items: [StashItem] = []
-    /// The names of the current shelf's items that are new since the panel
-    /// was last open: they get a pearl.
+    /// The names of the current shelf's items that are new (not yet seen in
+    /// the panel): they get a pearl.
     private var arrivedHere: Set<String> = []
+    /// What's new that the panel has shown since it opened, by shelf: seen
+    /// once it closes. Other shelves' new items stay new, their tabs with a pearl.
+    private var seenWhileOpen: [String: Set<String>] = [:]
     /// The items in the current drag out of the grid. Text and links go on the
     /// pasteboard as content, not file URLs, so moving to a tab needs these.
     private var draggedURLs: [URL] = []
+    /// The shelf a drag out of the grid started on: a tab can spring open
+    /// mid-drag, and dropped into the shelf it opened, the items move there.
+    private var dragStartShelf: String?
+    /// A tab being renamed in place: the field over it, and its shelf.
+    private var renaming: (field: NSTextField, shelf: Shelf)?
+    private var renameResignObserver: (any NSObjectProtocol)?
 
     init(store: StashStore, mover: FileMover, dropper: StashDropper) {
         self.store = store
@@ -67,6 +76,7 @@ final class StashPanelController: NSViewController {
             currentShelfName = new
             currentShelfRenamed = true
         }
+        if let seen = seenWhileOpen.removeValue(forKey: old) { seenWhileOpen[new, default: []].formUnion(seen) }
         onRenamed?(old, new)
     }
 
@@ -98,6 +108,7 @@ final class StashPanelController: NSViewController {
         grid.allowsMultipleSelection = true
         grid.backgroundColors = [.clear]
         grid.register(StashItemCell.self, forItemWithIdentifier: StashItemCell.identifier)
+        grid.showsCopies = true
         grid.dataSource = self
         grid.delegate = self
         grid.registerForDraggedTypes(StashDropper.acceptedTypes)
@@ -169,15 +180,20 @@ final class StashPanelController: NSViewController {
         grid.reloadData()
     }
 
-    /// The panel is opening: pearls on what's new grow in once it's down,
-    /// and an empty shelf shows its next hint.
+    /// The panel is opening: pearls on what's new (on tiles and other
+    /// shelves' tabs) grow in once it's down, and an empty shelf shows its next hint.
     func willShow() {
         if items.isEmpty { emptyShelfCameIntoView() }
-        guard !arrivedHere.isEmpty else { return }
+        seenWhileOpen = [:]
+        if !arrivedHere.isEmpty { seenWhileOpen[currentShelfName] = arrivedHere }
+        updateTabs(for: store.shelves, animated: false)
+        let tabs = tabButtons.filter(\.showsNews)
+        guard !arrivedHere.isEmpty || !tabs.isEmpty else { return }
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(200))
             guard let self else { return }
             grid.visibleItems().forEach { ($0 as? StashItemCell)?.popPearl() }
+            tabs.forEach { $0.popPearl() }
         }
     }
 
@@ -189,8 +205,12 @@ final class StashPanelController: NSViewController {
     }
 
     func willHide() {
+        endRenaming(keep: true)
         closePreview(animated: false)
         undoPill.hide(animated: false)
+        let seen = seenWhileOpen
+        seenWhileOpen = [:]
+        store.markArrivalsSeen(seen)
     }
 
     /// Each time an empty shelf comes into view, a new hint (the first one, the first time).
@@ -250,17 +270,22 @@ final class StashPanelController: NSViewController {
         if !shelves.contains(where: { $0.name == currentShelfName }) {
             currentShelfName = SeashellFolders.defaultShelfName
         }
+        let arrived = store.arrivals[currentShelfName] ?? []
+        // Shown in the open panel: seen, once it closes.
+        if view.window?.isVisible == true, !arrived.isEmpty { seenWhileOpen[currentShelfName, default: []].formUnion(arrived) }
         updateTabs(for: shelves)
 
         let newItems = currentShelf.map { store.items(in: $0) } ?? []
-        let empty = newItems.isEmpty
+        // What's still copying in (read here, so it follows them too).
+        let copiesCameOrWent = grid.updateCopies(into: currentShelfName, apartFrom: newItems)
+        let empty = newItems.isEmpty && grid.copies.isEmpty
         if empty, emptyLabel.isHidden, view.window?.isVisible == true { emptyShelfCameIntoView() }
         emptyLabel.isHidden = !empty
         emptyShell.isHidden = !empty
-        let arrived = store.arrivals[currentShelfName] ?? []
         let renamed = currentShelfRenamed
         currentShelfRenamed = false
         guard newItems != items else {
+            if copiesCameOrWent { grid.reloadCopies() }
             // Only what's new changed: the pearls, on the tiles as they are.
             if arrived != arrivedHere {
                 arrivedHere = arrived
@@ -305,8 +330,9 @@ final class StashPanelController: NSViewController {
     }
 
     /// Rebuilds the tabs only when the shelves changed, so a drag hovering over
-    /// a tab isn't interrupted by unrelated refreshes.
-    private func updateTabs(for shelves: [Shelf]) {
+    /// a tab isn't interrupted by unrelated refreshes. Other shelves with new
+    /// items the panel hasn't shown get a pearl on their tab.
+    private func updateTabs(for shelves: [Shelf], animated: Bool = true) {
         if tabButtons.map(\.shelf) != shelves {
             var buttons: [ShelfTabButton] = []
             for shelf in shelves {
@@ -315,18 +341,31 @@ final class StashPanelController: NSViewController {
                 button.operation = { [weak self] info in self?.dropOperation(info, onto: shelf) ?? [] }
                 button.onDrop = { [weak self] info in self?.drop(info, onto: shelf) ?? false }
                 button.onReorder = { [weak self] name, after in self?.moveShelf(named: name, nextTo: shelf, after: after) }
+                button.canSpring = { [weak self] info in
+                    guard let self, shelf.name != currentShelfName else { return false }
+                    return !dropOperation(info, onto: shelf).isEmpty
+                }
+                button.onSpring = { [weak self] in
+                    self?.note("tab “\(shelf.name)” sprang open during a drag")
+                    self?.show(shelfNamed: shelf.name)
+                }
                 button.onTearOff = { [weak self] point in
                     self?.note("tab “\(shelf.name)” torn off")
                     self?.onTearOff?(shelf, point)
                 }
                 button.menu = shelf.isDefault ? nil : tabMenu(for: shelf)
+                if !shelf.isDefault { button.onRename = { [weak self, weak button] in button.map { self?.beginRenaming($0) } } }
                 buttons.append(button)
             }
             // The + button stays last.
             tabs.views = buttons + tabs.views.filter { !($0 is ShelfTabButton) }
         }
+        let visible = animated && view.window?.isVisible == true
         for button in tabButtons {
-            button.state = button.shelf.name == currentShelfName ? .on : .off
+            let name = button.shelf.name
+            button.state = name == currentShelfName ? .on : .off
+            let unseen = (store.arrivals[name] ?? []).subtracting(seenWhileOpen[name] ?? [])
+            button.setShowsNews(name != currentShelfName && !unseen.isEmpty, animated: visible)
         }
     }
 
@@ -345,6 +384,7 @@ final class StashPanelController: NSViewController {
     }
 
     @objc private func tabClicked(_ sender: ShelfTabButton) {
+        endRenaming(keep: true)
         note("tab “\(sender.shelf.name)” clicked")
         show(shelfNamed: sender.shelf.name)
     }
@@ -375,14 +415,60 @@ final class StashPanelController: NSViewController {
     @objc private func renameShelf(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String, let shelf = store.shelves.first(where: { $0.name == name }) else { return }
         note("Rename… chosen for “\(name)”")
-        guard let newName = Alerts.askForName("Rename “\(name)”", initial: name, confirm: "Rename"), newName != name else {
+        guard let newName = Alerts.askForName("Rename “\(name)”", initial: name, confirm: "Rename") else {
             return note("rename cancelled")
         }
+        rename(shelf, to: newName)
+    }
+
+    private func rename(_ shelf: Shelf, to newName: String) {
+        guard newName != shelf.name else { return note("rename left as it was") }
         do {
             try store.renameShelf(shelf, to: newName)  // the store reports it, as for one renamed in Finder
         } catch {
-            Alerts.showError("Couldn’t rename “\(name)”", error)
+            Alerts.showError("Couldn’t rename “\(shelf.name)”", error)
         }
+    }
+
+    /// A double-click on a tab: its name becomes a field in place, all of it
+    /// selected. Return or clicking elsewhere renames; Esc puts it back.
+    private func beginRenaming(_ button: ShelfTabButton) {
+        guard renaming == nil, let window = view.window else { return }
+        note("renaming “\(button.shelf.name)” in place")
+        let field = NSTextField(string: button.shelf.name)
+        field.font = button.font
+        field.alignment = .center
+        field.bezelStyle = .roundedBezel
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.delegate = self
+        field.sizeToFit()
+        let tab = view.convert(button.bounds, from: button)
+        let width = min(max(tab.width + UIScale.pt(24), UIScale.pt(100)), view.bounds.width - 8)
+        let height = field.frame.height
+        let x = min(max(tab.midX - width / 2, 4), view.bounds.width - width - 4)
+        field.frame = NSRect(x: x, y: (tab.midY - height / 2).rounded(), width: width, height: height)
+        view.addSubview(field)
+        renaming = (field, button.shelf)
+        window.makeFirstResponder(field)
+        field.currentEditor()?.selectAll(nil)
+        // Pinned or taken out, the panel stays when you click in another app: that renames too.
+        renameResignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.endRenaming(keep: true) }
+        }
+    }
+
+    private func endRenaming(keep: Bool) {
+        guard let (field, shelf) = renaming else { return }
+        renaming = nil
+        if let observer = renameResignObserver { NotificationCenter.default.removeObserver(observer) }
+        renameResignObserver = nil
+        let newName = field.stringValue
+        if view.window?.firstResponder === field.currentEditor() { view.window?.makeFirstResponder(grid) }
+        field.removeFromSuperview()
+        guard keep else { return note("rename cancelled") }
+        rename(shelf, to: newName)
     }
 
     @objc private func deleteShelf(_ sender: NSMenuItem) {
@@ -463,7 +549,7 @@ final class StashPanelController: NSViewController {
     // MARK: Item actions
 
     private var selectedItems: [StashItem] {
-        grid.selectionIndexPaths.sorted().compactMap { items.indices.contains($0.item) ? items[$0.item] : nil }
+        grid.selectedItemIndexes.compactMap { items.indices.contains($0) ? items[$0] : nil }
     }
 
     private func itemMenu() -> NSMenu {
@@ -558,19 +644,56 @@ final class StashPanelController: NSViewController {
     }
 }
 
+// MARK: Renaming a tab in place
+
+extension StashPanelController: NSTextFieldDelegate {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === renaming?.field else { return false }
+        switch commandSelector {
+        case #selector(NSResponder.cancelOperation(_:)): endRenaming(keep: false)
+        case #selector(NSResponder.insertNewline(_:)): endRenaming(keep: true)
+        default: return false
+        }
+        return true
+    }
+
+    /// Clicked elsewhere in the panel.
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField, field === renaming?.field else { return }
+        endRenaming(keep: true)
+    }
+}
+
 // MARK: Grid data and drops
 
 extension StashPanelController: NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout {
+    // What's copying in first (see `StashGridView.showsCopies`), then the items.
+
+    func numberOfSections(in collectionView: NSCollectionView) -> Int {
+        grid.itemSection + 1
+    }
+
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
-        items.count
+        section == grid.itemSection ? items.count : grid.copies.count
     }
 
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
+        guard indexPath.section == grid.itemSection else { return grid.copyCell(at: indexPath) }
         let cell = collectionView.makeItem(withIdentifier: StashItemCell.identifier, for: indexPath)
         let item = items[indexPath.item]
         (cell as? StashItemCell)?.configure(with: item, thumbnails: .shared, scale: collectionView.window?.backingScaleFactor ?? 2,
                                                 isNew: arrivedHere.contains(item.name))
         return cell
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout,
+                        insetForSectionAt section: Int) -> NSEdgeInsets {
+        grid.inset(forSection: section, normally: layout.sectionInset, lineSpacing: layout.minimumLineSpacing)
+    }
+
+    /// A copy on its way in can't be selected until it lands.
+    func collectionView(_ collectionView: NSCollectionView, shouldSelectItemsAt indexPaths: Set<IndexPath>) -> Set<IndexPath> {
+        indexPaths.filter { $0.section == grid.itemSection }
     }
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
@@ -584,16 +707,18 @@ extension StashPanelController: NSCollectionViewDataSource, NSCollectionViewDele
     // Dragging out
 
     func collectionView(_ collectionView: NSCollectionView, canDragItemsAt indexPaths: Set<IndexPath>, with event: NSEvent) -> Bool {
-        true
+        indexPaths.allSatisfy { $0.section == grid.itemSection }
     }
 
     func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> (any NSPasteboardWriting)? {
-        DragOut.writer(for: items[indexPath.item])
+        indexPath.section == grid.itemSection ? DragOut.writer(for: items[indexPath.item]) : nil
     }
 
     func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
                         willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
+        let indexPaths = indexPaths.filter { $0.section == grid.itemSection }
         draggedURLs = indexPaths.sorted().map { items[$0.item].url }
+        dragStartShelf = currentShelfName
         if indexPaths.count > 1 { session.draggingFormation = .pile }  // as Finder does
         let kinds = indexPaths.sorted().map { "\(items[$0.item].kind)" }.joined(separator: ", ")
         note("dragging out \(count(indexPaths.count)) (\(kinds))")
@@ -604,6 +729,7 @@ extension StashPanelController: NSCollectionViewDataSource, NSCollectionViewDele
     func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
                         endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation) {
         draggedURLs = []
+        dragStartShelf = nil
         let how = [(NSDragOperation.copy, "copy"), (.move, "move"), (.link, "link"), (.generic, "generic")]
             .filter { operation.contains($0.0) }.map(\.1).joined(separator: "+")
         note(operation.isEmpty ? "drag out ended: not taken (cancelled or refused)" : "drag out ended: taken as \(how)")
@@ -616,12 +742,31 @@ extension StashPanelController: NSCollectionViewDataSource, NSCollectionViewDele
                         proposedIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
                         dropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
         dropOperation.pointee = .before
+        if isFromThisGrid(draggingInfo) { return isOnAnotherShelf ? .move : [] }
         return StashDropper.operation(for: draggingInfo)
+    }
+
+    /// Items dragged out of this grid, with the panel now showing another
+    /// shelf (a tab sprang open on the way): dropped, they move there.
+    private func isFromThisGrid(_ info: any NSDraggingInfo) -> Bool {
+        (info.draggingSource as AnyObject?) === grid
+    }
+
+    private var isOnAnotherShelf: Bool {
+        dragStartShelf.map { $0 != currentShelfName } ?? false
     }
 
     func collectionView(_ collectionView: NSCollectionView, acceptDrop draggingInfo: any NSDraggingInfo,
                         indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
         guard let shelf = currentShelf else { return false }
+        if isFromThisGrid(draggingInfo) {
+            guard isOnAnotherShelf, !draggedURLs.isEmpty else { return false }
+            note("\(count(draggedURLs.count)) dragged into “\(shelf.name)”, its tab sprung open")
+            move(draggedURLs, to: shelf.url)
+            SealView.react(.catchDrop, in: view.window)
+            onShelfDrop?()
+            return true
+        }
         note("drop from another app into “\(shelf.name)”")
         undoPill.hide()  // ⌘Z would take back this drop now
         let accepted = dropper.accept(draggingInfo, into: shelf.url)
@@ -670,15 +815,30 @@ final class ShelfTabButton: NSButton, NSDraggingSource {
     var onReorder: ((_ name: String, _ after: Bool) -> Void)?
     /// This tab dropped outside the panel: where, on screen.
     var onTearOff: ((NSPoint) -> Void)?
+    /// A double-click: rename it in place (not Main, which can't be renamed).
+    var onRename: (() -> Void)?
+    /// Whether a drag held over this tab springs it open (shows its shelf):
+    /// one it could drop there, onto a shelf that isn't showing.
+    var canSpring: ((any NSDraggingInfo) -> Bool)?
+    var onSpring: (() -> Void)?
+    /// macOS's spring-loading highlight: emphasized as it flashes before springing.
+    private var springHighlight: NSSpringLoadingHighlight = .none {
+        didSet { if springHighlight != oldValue { needsDisplay = true } }
+    }
     /// Where a dragged tab would land: true after this one, false before it.
     private var insertAfter: Bool? {
         didSet { needsDisplay = true }
     }
+    /// Something new on its shelf that the panel hasn't shown: a pearl at its top right.
+    private(set) var showsNews = false
+    private let pearl = PearlView()
 
     init(shelf: Shelf, target: AnyObject, action: Selector) {
         self.shelf = shelf
         super.init(frame: .zero)
         wantsLayer = true  // to bob
+        pearl.isHidden = true
+        addSubview(pearl)
         cell = SelectedStaysBlueCell(textCell: shelf.name)
         title = shelf.name
         self.target = target
@@ -690,16 +850,52 @@ final class ShelfTabButton: NSButton, NSDraggingSource {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    // MARK: The pearl
+
+    override func layout() {
+        super.layout()
+        let side = UIScale.pt(7)
+        pearl.frame = NSRect(x: bounds.maxX - side - 1, y: isFlipped ? 1 : bounds.maxY - side - 1, width: side, height: side)
+    }
+
+    /// Animated, it pops in or off; else it just shows or goes.
+    func setShowsNews(_ show: Bool, animated: Bool) {
+        guard show != showsNews else { return }
+        showsNews = show
+        if show {
+            pearl.isHidden = false
+            if animated { pearl.pearl.pop() } else { pearl.pearl.removeAnimation(forKey: "popOff") }
+        } else if animated {
+            pearl.pearl.popOff { [weak self] in
+                guard let self, !self.showsNews else { return }
+                pearl.isHidden = true
+                pearl.pearl.removeAnimation(forKey: "popOff")
+            }
+        } else {
+            pearl.isHidden = true
+        }
+    }
+
+    /// Grows in, as the panel opens.
+    func popPearl() {
+        if showsNews { pearl.pearl.pop() }
+    }
+
     // MARK: Dragging the tab
 
-    /// A click selects the tab; moving a few points first drags it instead.
+    /// A click selects the tab, and a second one renames it; moving a few
+    /// points first drags it instead.
     override func mouseDown(with event: NSEvent) {
         // Control-click still opens the tab's menu.
         guard !event.modifierFlags.contains(.control), let window else { return super.mouseDown(with: event) }
         let start = event.locationInWindow
         while let next = window.nextEvent(matching: [.leftMouseUp, .leftMouseDragged]) {
             if next.type == .leftMouseUp {
-                sendAction(action, to: target)
+                if event.clickCount == 2, let onRename {
+                    onRename()
+                } else {
+                    sendAction(action, to: target)
+                }
                 return
             }
             if hypot(next.locationInWindow.x - start.x, next.locationInWindow.y - start.y) > 4 {
@@ -796,12 +992,48 @@ final class ShelfTabButton: NSButton, NSDraggingSource {
         layer.add(bob, forKey: "bob")
     }
 
-    /// A line on the side where a dragged tab would land.
+    /// A line on the side where a dragged tab would land; the accent color
+    /// over it as it flashes before springing open.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        if springHighlight == .emphasized {
+            let bezel = bounds.insetBy(dx: 1, dy: 2)
+            NSColor.controlAccentColor.withAlphaComponent(0.45).setFill()
+            NSBezierPath(roundedRect: bezel, xRadius: bezel.height / 4, yRadius: bezel.height / 4).fill()
+        }
         guard let insertAfter else { return }
         NSColor.controlAccentColor.setFill()
         NSRect(x: insertAfter ? bounds.maxX - 2 : 0, y: 2, width: 2, height: bounds.height - 4).fill()
+    }
+}
+
+/// Holding a drag over a tab springs it open, as Finder's folders do, at
+/// macOS's spring-loading speed (and not when that's off); a force click
+/// springs it at once. macOS flashes it first.
+extension ShelfTabButton: NSSpringLoadingDestination {
+    private func springOptions(_ info: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        canSpring?(info) == true ? .enabled : .disabled
+    }
+
+    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        springOptions(draggingInfo)
+    }
+
+    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions {
+        springOptions(draggingInfo)
+    }
+
+    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {
+        springHighlight = draggingInfo.springLoadingHighlight
+    }
+
+    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
+        springHighlight = .none
+        if activated { onSpring?() }
+    }
+
+    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
+        springHighlight = .none
     }
 }
 

@@ -19,6 +19,9 @@ final class FloatingShelf {
 
     private let store: StashStore
     private let dropper: StashDropper
+    /// Where the menu bar icon is on screen, if it's showing: after a drop
+    /// the shelf flies into it.
+    var iconFrame: (() -> NSRect?)?
     private let zones = NSStackView()
     /// Stays put while the pages change, so it keeps the drag that's over it
     /// and doesn't flip again until you move off it and back.
@@ -100,7 +103,31 @@ final class FloatingShelf {
 
     private func stash(_ info: any NSDraggingInfo, into shelf: Shelf) -> Bool {
         Log.info("Floating shelf: dropped into \(shelf.name)")
-        return dropper.accept(info, into: shelf.url)
+        let accepted = dropper.accept(info, into: shelf.url)
+        if accepted { flyHome() }
+        return accepted
+    }
+
+    /// After a drop, once its check mark has shown, the shelf shrinks and
+    /// flies into the menu bar icon, rather than waiting a second. Not when
+    /// the icon is hidden or on another display, nor with Reduce Motion on:
+    /// it goes as it would without a drop.
+    private func flyHome() {
+        guard !Motion.isReduced, let icon = iconFrame?(), let screen = panel.screen,
+              screen.frame.intersects(icon) else { return }
+        hideTask?.cancel()
+        hideTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self, panel.isVisible else { return }
+            Flight.shrink(panel, into: icon, background: (backgroundFrame, .hudWindow, 14))
+            Log.info("Floating shelf flew into the menu bar icon")
+        }
+    }
+
+    /// The rounded backdrop, in the window's coordinates: the window is wider, for the seal.
+    private var backgroundFrame: NSRect {
+        let size = panel.frame.size
+        return NSRect(x: 0, y: 0, width: size.width - UIScale.pt(Seal.sideRoom), height: size.height)
     }
 
     /// Above the pointer, so it doesn't sit under what's being dragged; kept on screen.

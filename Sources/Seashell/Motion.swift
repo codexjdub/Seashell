@@ -110,6 +110,7 @@ final class PearlLayer: CALayer {
 
     /// Grows from nothing with a little bounce, unless Reduce Motion is on.
     @MainActor func pop() {
+        removeAnimation(forKey: "popOff")
         guard !Motion.isReduced else { return }
         let pop = CASpringAnimation(keyPath: "transform.scale")
         pop.fromValue = 0
@@ -118,6 +119,29 @@ final class PearlLayer: CALayer {
         pop.stiffness = 260
         pop.duration = pop.settlingDuration
         add(pop, forKey: "pop")
+    }
+}
+
+extension PearlLayer {
+    /// Shrinks away and fades (0.2 s), then `done`; at once with Reduce Motion on.
+    @MainActor func popOff(then done: @escaping @MainActor () -> Void) {
+        guard !Motion.isReduced else { return done() }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { MainActor.assumeIsolated { done() } }
+        let shrink = CABasicAnimation(keyPath: "transform.scale")
+        shrink.fromValue = 1
+        shrink.toValue = 0
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        let group = CAAnimationGroup()
+        group.animations = [shrink, fade]
+        group.duration = 0.2
+        group.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        group.fillMode = .forwards
+        group.isRemovedOnCompletion = false
+        add(group, forKey: "popOff")
+        CATransaction.commit()
     }
 }
 
@@ -149,5 +173,66 @@ final class PearlView: NSView {
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         pearl.setScale(window?.backingScaleFactor ?? 2)
+    }
+}
+
+/// A window flying off somewhere and shrinking away (the drop shelf going
+/// into the menu bar icon): a picture of it flies, so its own layout never
+/// has to fit a tiny frame, and the window itself goes at once.
+@MainActor
+enum Flight {
+    /// `window`'s picture, over a backdrop like its own (`background`: its
+    /// rounded material, in the window's coordinates), shrinks into the middle
+    /// of `target` (screen coordinates) as it fades, easing in.
+    static func shrink(_ window: NSWindow, into target: NSRect, background: (frame: NSRect, material: NSVisualEffectView.Material, cornerRadius: CGFloat),
+                       duration: TimeInterval = 0.4) {
+        guard let content = window.contentView, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
+            return window.orderOut(nil)
+        }
+        content.cacheDisplay(in: content.bounds, to: rep)
+        let picture = NSImage(size: content.bounds.size)
+        picture.addRepresentation(rep)
+
+        let ghost = NSPanel(contentRect: window.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        ghost.isReleasedWhenClosed = false
+        ghost.isOpaque = false
+        ghost.backgroundColor = .clear
+        ghost.hasShadow = window.hasShadow
+        ghost.level = window.level
+        ghost.ignoresMouseEvents = true
+        ghost.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        ghost.appearance = window.appearance
+        let container = NSView(frame: content.bounds)
+        // Margins flexible too, so everything shrinks in proportion.
+        let shrinking: NSView.AutoresizingMask = [.width, .height, .minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+        let backdrop = NSVisualEffectView(frame: background.frame)
+        backdrop.material = background.material
+        backdrop.state = .active
+        backdrop.wantsLayer = true
+        backdrop.layer?.cornerRadius = background.cornerRadius
+        backdrop.layer?.masksToBounds = true
+        backdrop.autoresizingMask = shrinking
+        let image = NSImageView(frame: content.bounds)
+        image.image = picture
+        image.imageScaling = .scaleAxesIndependently
+        image.autoresizingMask = [.width, .height]
+        container.addSubview(backdrop)
+        container.addSubview(image)
+        ghost.contentView = container
+
+        // As tall as the target, the shelf's shape kept.
+        let scale = min(1, target.height / max(window.frame.height, 1))
+        let size = NSSize(width: window.frame.width * scale, height: window.frame.height * scale)
+        let end = NSRect(x: target.midX - size.width / 2, y: target.midY - size.height / 2, width: size.width, height: size.height)
+        ghost.order(.above, relativeTo: window.windowNumber)
+        window.orderOut(nil)
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.55, 0, 0.85, 0.35)
+            ghost.animator().setFrame(end, display: true)
+            ghost.animator().alphaValue = 0.15
+        }, completionHandler: {
+            MainActor.assumeIsolated { ghost.orderOut(nil) }
+        })
     }
 }

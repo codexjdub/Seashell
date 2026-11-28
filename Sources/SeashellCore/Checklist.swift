@@ -1,15 +1,16 @@
 import Foundation
 
 /// To-dos in notes, written as Markdown task lines: `- [ ] milk` to do,
-/// `- [x] eggs` done (`*` or `+` work too, indented or not). The note stays
-/// plain text; this finds them and works out the edits for ticking and ⇧⌘L.
-/// (Return on a to-do is MarkdownList's, as for any list item.) Ranges count
-/// UTF-16 units, as NSString and NSTextView do.
+/// `- [x] eggs` done (`*`, `+` or a number like `1.` or `1)` work too,
+/// indented or not). The note stays plain text; this finds them and works out
+/// the edits for ticking, ⌘Return and ⇧⌘L. (Return on a to-do is
+/// MarkdownList's, as for any list item.) Ranges count UTF-16 units, as
+/// NSString and NSTextView do.
 public enum Checklist {
     public struct Item: Equatable, Sendable {
         /// The whole line, without its line break.
         public let line: NSRange
-        /// From the bullet to the box: `- [ ]`. Clicking here ticks it.
+        /// From the bullet or number to the box: `- [ ]`, `1. [ ]`. Clicking here ticks it.
         public let marker: NSRange
         /// `[ ]` or `[x]`.
         public let box: NSRange
@@ -21,10 +22,10 @@ public enum Checklist {
         public var words: NSRange { NSRange(location: textStart, length: NSMaxRange(line) - textStart) }
     }
 
-    // Indentation, bullet, space, box; then a space or the end of the line.
+    // Indentation, a bullet or a number, a space, the box; then a space or the end of the line.
     private static let task = try! NSRegularExpression(
-        pattern: #"^[ \t]*([-*+]) \[([ xX])\](?=[ \t]|$)"#, options: [.anchorsMatchLines])
-    private static let bullet = try! NSRegularExpression(pattern: #"^[ \t]*[-*+] "#)
+        pattern: #"^[ \t]*([-*+]|[0-9]{1,9}[.)]) \[([ xX])\](?=[ \t]|$)"#, options: [.anchorsMatchLines])
+    private static let bullet = try! NSRegularExpression(pattern: #"^[ \t]*(?:[-*+]|[0-9]{1,9}[.)]) "#)
 
     /// Every to-do in `text`, or in whole lines `range` of it, top to bottom.
     public static func items(in text: String, range: NSRange? = nil) -> [Item] {
@@ -45,9 +46,50 @@ public enum Checklist {
         NoteEdit(range: NSRange(location: item.box.location + 1, length: 1), replacement: item.isDone ? " " : "x", selection: nil)
     }
 
+    /// What ⌘Return does: the edit, and whether it ticks or unticks to-dos
+    /// (rather than giving lines boxes), and which it ticks (their places
+    /// don't move), for the editor to draw their strikes.
+    public struct TaskToggle: Equatable, Sendable {
+        public let edit: NoteEdit
+        public let ticks: Bool
+        public let ticking: [Item]
+    }
+
+    /// ⌘Return, Toggle Task (as in Obsidian), on the line holding the cursor:
+    /// a to-do is ticked, or unticked if it's done; a list item without a box
+    /// gets one; a plain or empty line becomes a to-do. With several lines
+    /// selected, boxes come first: any that lack one get one (blank lines
+    /// are skipped); once they all have one, it ticks them all, then unticks
+    /// them all.
+    public static func toggleTask(in text: String, selection: NSRange) -> TaskToggle {
+        let ns = text as NSString
+        let lines = NoteLines.lines(in: ns, covering: selection)
+        let filled = lines.count == 1 ? lines : lines.filter { $0.contents.length > 0 }
+        let todos = filled.compactMap { item(at: $0.contents.location, in: text) }
+        guard !filled.isEmpty, todos.count == filled.count else {
+            let edit = NoteLines.rewrite(text, selection: selection) { line, old in
+                guard item(at: line.location, in: text) == nil, !(old.isEmpty && lines.count > 1) else { return nil }
+                return withBox(old)
+            }
+            return TaskToggle(edit: edit, ticks: false, ticking: [])
+        }
+        let open = todos.filter { !$0.isDone }
+        let changing = open.isEmpty ? todos : open
+        // Only the boxes change, a character each, so the selection stays put.
+        let first = changing[0].box.location + 1
+        let range = NSRange(location: first, length: changing[changing.count - 1].box.location + 2 - first)
+        var replacement = ns.substring(with: range) as NSString
+        for todo in changing {
+            replacement = replacement.replacingCharacters(in: NSRange(location: todo.box.location + 1 - first, length: 1),
+                                                          with: open.isEmpty ? " " : "x") as NSString
+        }
+        return TaskToggle(edit: NoteEdit(range: range, replacement: replacement as String, selection: selection),
+                          ticks: true, ticking: open)
+    }
+
     /// ⇧⌘L: the line holding the cursor, or every selected line, becomes a
     /// to-do; if they all are already, they go back to plain lines. A plain
-    /// bulleted line keeps its bullet.
+    /// bulleted or numbered line keeps its bullet or number.
     public static func toggleLines(in text: String, selection: NSRange) -> NoteEdit {
         let ns = text as NSString
         let lines = NoteLines.lines(in: ns, covering: selection)
@@ -55,7 +97,7 @@ public enum Checklist {
         let removing = !filled.isEmpty && filled.allSatisfy { item(at: $0.contents.location, in: text) != nil }
         return NoteLines.rewrite(text, selection: selection) { line, old in
             if removing, let item = item(at: line.location, in: text) {
-                // Keep the indentation, drop "- [ ] ".
+                // Keep the indentation, drop "- [ ] " or "1. [ ] ".
                 let indent = ns.substring(with: NSRange(location: line.location, length: item.marker.location - line.location))
                 return indent + ns.substring(with: item.words)
             }
@@ -75,7 +117,7 @@ public enum Checklist {
 
     private static func item(from match: NSTextCheckingResult, in ns: NSString) -> Item {
         let bullet = match.range(at: 1)
-        let box = NSRange(location: bullet.location + 2, length: 3)
+        let box = NSRange(location: NSMaxRange(bullet) + 1, length: 3)
         let line = NoteLines.contents(ofLineAt: match.range.location, in: ns)
         var textStart = NSMaxRange(box)
         if textStart < NSMaxRange(line), [" ", "\t"].contains(ns.substring(with: NSRange(location: textStart, length: 1))) {
@@ -85,7 +127,7 @@ public enum Checklist {
                     box: box, isDone: ns.substring(with: match.range(at: 2)) != " ", textStart: textStart)
     }
 
-    /// "- milk" → "- [ ] milk"; "milk" → "- [ ] milk"; indentation stays.
+    /// "- milk" → "- [ ] milk"; "1. milk" → "1. [ ] milk"; "milk" → "- [ ] milk"; indentation stays.
     private static func withBox(_ line: String) -> String {
         let ns = line as NSString
         if let match = bullet.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {

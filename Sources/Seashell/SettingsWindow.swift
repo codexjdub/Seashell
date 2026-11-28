@@ -16,6 +16,7 @@ final class SettingsWindow: NSObject {
     private let shakePopup = NSPopUpButton()
     private let pullDownCheckbox = NSButton(checkboxWithTitle: "Pull down at the top edge to open the panel", target: nil, action: nil)
     private let catCheckbox = NSButton(checkboxWithTitle: "Show a cat by your notes", target: nil, action: nil)
+    private let soundsCheckbox = NSButton(checkboxWithTitle: "Play sounds", target: nil, action: nil)
     private let ignoredApps = IgnoredAppsView()
     private let shortcutPopup = NSPopUpButton()
     private let folderPath = NSTextField(labelWithString: "")
@@ -95,8 +96,16 @@ final class SettingsWindow: NSObject {
         AppSettings.shared.panelShortcut = shortcut
     }
 
+    /// Turned on with sounds on, the cat meows, so you hear its sounds are now the cat's.
     @objc private func catToggled(_ sender: NSButton) {
         AppSettings.shared.showsNotesCat = sender.state == .on
+        if sender.state == .on { Sounds.play(.allDone) }
+    }
+
+    /// Turned on, the landing sound plays, so you hear what they're like.
+    @objc private func soundsToggled(_ sender: NSButton) {
+        AppSettings.shared.playsSounds = sender.state == .on
+        Sounds.play(.landed)
     }
 
     @objc private func pullDownToggled(_ sender: NSButton) {
@@ -144,6 +153,7 @@ final class SettingsWindow: NSObject {
         Self.select(settings.panelShortcut, in: shortcutPopup)
         pullDownCheckbox.state = settings.opensOnPullDown ? .on : .off
         catCheckbox.state = settings.showsNotesCat ? .on : .off
+        soundsCheckbox.state = settings.playsSounds ? .on : .off
         ignoredApps.show(settings.shakeIgnoredApps)
     }
 
@@ -167,7 +177,7 @@ final class SettingsWindow: NSObject {
         Self.fill(shakePopup, with: ShakeSensitivity.allCases, name: \.name, target: self, action: #selector(shakeChosen))
         Self.fill(shortcutPopup, with: PanelShortcut.allCases, name: \.name, target: self, action: #selector(shortcutChosen))
         for (checkbox, action) in [(loginCheckbox, #selector(loginToggled)), (pullDownCheckbox, #selector(pullDownToggled)),
-                                  (catCheckbox, #selector(catToggled))] {
+                                  (catCheckbox, #selector(catToggled)), (soundsCheckbox, #selector(soundsToggled))] {
             checkbox.target = self
             checkbox.action = action
         }
@@ -207,7 +217,9 @@ final class SettingsWindow: NSObject {
             [Self.label("Keyboard shortcut:"), shortcutPopup],
             [empty, Self.note("Opens and closes the panel from any app.")],
             [Self.label("Notes:"), catCheckbox],
-            [empty, Self.note("A grey cat lies on the Notes header and reacts to what you do. Click it to pet it.")],
+            [empty, Self.note("A grey cat lies on the Notes header and reacts to what you do. Click it to pet it. While it’s there, Seashell’s sounds are the cat’s.")],
+            [Self.label("Sounds:"), soundsCheckbox],
+            [empty, Self.note("Soft ones when something lands on a shelf or goes to the Trash, and when a note’s last to-do is ticked. Quiet while the Mac’s interface sound effects are off.")],
         ])
         grid.rowSpacing = 8
         grid.columnSpacing = 8
@@ -216,7 +228,7 @@ final class SettingsWindow: NSObject {
         // Rows found by what's in them, so adding one doesn't shift the others.
         let row = { (view: NSView) in grid.cell(for: view)?.row }
         // A little more room above each group.
-        for first in [loginCheckbox, folderPath, largeFilePopup, shakePopup, pullDownCheckbox, shortcutPopup, catCheckbox] {
+        for first in [loginCheckbox, folderPath, largeFilePopup, shakePopup, pullDownCheckbox, shortcutPopup, catCheckbox, soundsCheckbox] {
             row(first)?.topPadding = 8
         }
         // The list has no baseline: line its label up with the top of the list.

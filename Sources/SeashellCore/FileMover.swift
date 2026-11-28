@@ -43,18 +43,26 @@ public struct FileMover: Sendable {
     /// Where it notes what it puts on a shelf, so the store doesn't count it as arrived.
     let localWrites: LocalWrites
     private let listProblem: ListProblem
+    /// Hears how slow copies into a shelf are coming along (see `CopyWatch`).
+    public typealias CopyProgress = @Sendable (CopyEvent) -> Void
+    private let copyProgress: CopyProgress?
+    private let copyWatch: CopyWatch
 
     public init(trash: @escaping Trash = FileMover.systemTrash, localWrites: LocalWrites = .shared,
-                listProblem: @escaping ListProblem = { _ in }) {
-        self.init(trash: trash, simulateOtherVolume: false, localWrites: localWrites, listProblem: listProblem)
+                listProblem: @escaping ListProblem = { _ in }, copyProgress: CopyProgress? = nil) {
+        self.init(trash: trash, simulateOtherVolume: false, localWrites: localWrites, listProblem: listProblem,
+                  copyProgress: copyProgress)
     }
 
     init(trash: @escaping Trash, simulateOtherVolume: Bool, localWrites: LocalWrites = .shared,
-         listProblem: @escaping ListProblem = { _ in }) {
+         listProblem: @escaping ListProblem = { _ in }, copyProgress: CopyProgress? = nil,
+         copyWatch: CopyWatch = CopyWatch()) {
         self.trash = trash
         self.simulateOtherVolume = simulateOtherVolume
         self.localWrites = localWrites
         self.listProblem = listProblem
+        self.copyProgress = copyProgress
+        self.copyWatch = copyWatch
     }
 
     // MARK: Into Stash
@@ -84,7 +92,7 @@ public struct FileMover: Sendable {
             return source
         }
         let destination = FileNaming.uniqueDestination(for: source.lastPathComponent, in: shelf, isDirectory: isDirectory(source))
-        try writing(destination) { try transfer(source, to: destination, measured: measured) }
+        try writing(destination) { try transfer(source, to: destination, measured: measured, watched: true) }
         let origin = rememberOrigin ? source.deletingLastPathComponent().path(percentEncoded: false) : nil
         edits.change(shelf) { $0.add(destination.lastPathComponent, origin: origin) }
         Log.info("Stashed \(source.lastPathComponent) → \(shelf.lastPathComponent)/\(destination.lastPathComponent)")
@@ -92,7 +100,8 @@ public struct FileMover: Sendable {
     }
 
     /// Copies a file or folder into `shelf`, leaving the original where it is:
-    /// what pasting does. No Put Back, since the original never left.
+    /// what pasting does. No Put Back, since the original never left. Like a
+    /// move from another disk, it's copied under a hidden name first.
     @discardableResult
     public func stashCopy(_ source: URL, into shelf: URL) throws -> URL {
         try once { try stashCopy(source, into: shelf, edits: $0) }
@@ -106,7 +115,11 @@ public struct FileMover: Sendable {
     private func stashCopy(_ source: URL, into shelf: URL, edits: ManifestEdits) throws -> URL {
         guard exists(source) else { throw FileMoverError.missing(source.lastPathComponent) }
         let destination = FileNaming.uniqueDestination(for: source.lastPathComponent, in: shelf, isDirectory: isDirectory(source))
-        try writing(destination) { try Coordinated.read(source) { try FileManager.default.copyItem(at: $0, to: destination) } }
+        try writing(destination) {
+            try staged(source, to: destination, watched: true, total: nil) { staging in
+                try Coordinated.read(source) { try FileManager.default.copyItem(at: $0, to: staging) }
+            }
+        }
         edits.change(shelf) { $0.add(destination.lastPathComponent, origin: nil) }
         Log.info("Copied \(source.lastPathComponent) → \(shelf.lastPathComponent)/\(destination.lastPathComponent)")
         return destination
@@ -307,24 +320,20 @@ public struct FileMover: Sendable {
     /// checks the copy matches, then deletes the original, like a Finder move.
     /// `measured`: the source's size if it was just taken (for asking about big
     /// files), so it isn't walked again; if it has changed since, the copy won't
-    /// match and the original stays.
-    func transfer(_ source: URL, to destination: URL, measured: FileSize.Measurement? = nil) throws {
+    /// match and the original stays. `watched`: it's coming into a shelf, and a
+    /// slow copy says how it's going.
+    func transfer(_ source: URL, to destination: URL, measured: FileSize.Measurement? = nil, watched: Bool = false) throws {
         let folder = destination.deletingLastPathComponent()
         if !simulateOtherVolume, try sameVolume(source, folder) {
             try Coordinated.move(source, to: destination)
             return
         }
 
-        let staging = folder.appending(path: ".seashell-incoming-\(UUID().uuidString)")
-        do {
+        try staged(source, to: destination, watched: watched, total: measured?.bytes) { staging in
             try Coordinated.read(source) { try FileManager.default.copyItem(at: $0, to: staging) }
             let original = try measured ?? FileSize.measure(source)
             let copy = try FileSize.measure(staging)
             guard original == copy else { throw FileMoverError.copyMismatch(source.lastPathComponent) }
-            try Coordinated.move(staging, to: destination)
-        } catch {
-            try? FileManager.default.removeItem(at: staging)
-            throw error
         }
 
         do {
@@ -332,6 +341,31 @@ public struct FileMover: Sendable {
         } catch {
             // e.g. a read-only drive: the copy is safe in Stash, the original stays where it was.
             Log.error("Copied \(source.lastPathComponent) but couldn’t remove the original: \(error.localizedDescription)")
+        }
+    }
+
+    /// Copies `source` with `copy` to a hidden name beside `destination`, then
+    /// moves it into place, so a copy half made never shows (or syncs) as an
+    /// item. `watched`: a slow one says how it's going; `total`, the source's
+    /// size if it was just taken.
+    private func staged(_ source: URL, to destination: URL, watched: Bool, total: Int64?,
+                        _ copy: (URL) throws -> Void) throws {
+        let folder = destination.deletingLastPathComponent()
+        let staging = folder.appending(path: ".seashell-incoming-\(UUID().uuidString)")
+        func copyIn() throws {
+            try copy(staging)
+            try Coordinated.move(staging, to: destination)
+        }
+        do {
+            if watched, let copyProgress {
+                try copyWatch.run(source, to: staging, as: destination.lastPathComponent, in: folder, total: total,
+                                  report: copyProgress, copyIn)
+            } else {
+                try copyIn()
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
         }
     }
 
