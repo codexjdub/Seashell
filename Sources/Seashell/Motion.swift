@@ -52,6 +52,13 @@ enum Motion {
         guard let layer = view.layer, layer.contentsAreFlipped() != view.isFlipped else { return point }
         return CGPoint(x: point.x, y: view.bounds.height - point.y)
     }
+
+    /// A rect in `view`'s coordinates, in its layer's (see `layerPoint`).
+    static func layerRect(_ rect: NSRect, in view: NSView) -> CGRect {
+        let corner = layerPoint(NSPoint(x: rect.minX, y: rect.minY), in: view)
+        let opposite = layerPoint(NSPoint(x: rect.maxX, y: rect.maxY), in: view)
+        return CGRect(x: min(corner.x, opposite.x), y: min(corner.y, opposite.y), width: rect.width, height: rect.height)
+    }
 }
 
 /// A small pearl: a highlight up and to the left, darkening to the rim, with

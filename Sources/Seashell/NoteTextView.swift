@@ -4,12 +4,17 @@ import SeashellCore
 /// The note editor, in the panel and in a note's own window. Plain text, kept
 /// exactly as typed, with help for lists and to-dos:
 ///
+/// - Soft Markdown: the title (the first line) a step larger and semibold, `#`
+///   headings larger, `**bold**`, `_italic_`, `` `code` `` and `~~struck~~` as
+///   they say, and the marks themselves in grey. Only how it looks.
 /// - Click a to-do's `- [ ]` to tick it; done ones show grey and struck through.
+///   Over a box, the pointer is a hand and the box lights up faintly.
 /// - Return continues a list (bullets, numbers, to-dos); on an empty item it
 ///   moves out a level or ends the list.
 /// - Tab and ⇧Tab move list lines in and out; ⇧⌘L makes or unmakes to-dos.
 /// - ⌥↑ and ⌥↓ move the line, or the selected lines, up and down (instead
-///   of jumping to a paragraph's start or end); numbered items keep counting.
+///   of jumping to a paragraph's start or end); numbered items keep counting,
+///   and the lines glide into place.
 ///
 /// Esc goes to the window (the panel saves and closes) instead of the text
 /// view's usual "suggest completions".
@@ -39,26 +44,95 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         window?.cancelOperation(sender)
     }
 
-    /// Done to-dos in grey with a line through their words. Only how they look:
-    /// the file stays plain text. Each change (typing, pasting, undo, loading a
-    /// note) restyles just the lines it touched, once the text has taken it in:
-    /// restyling any earlier (in willProcessEditing) widens the edit to the whole
-    /// line, and the cursor jumps to the line's end after every key.
+    /// The font of plain lines; the title, headings and code are sized from it.
+    var baseFont = NSFont.systemFont(ofSize: 13) {
+        didSet {
+            font = baseFont  // all of the text, and what's typed next
+            restyleAll()
+        }
+    }
+
+    /// How each line looks (soft Markdown, the title, done to-dos). Only how it
+    /// looks: the file stays plain text. Each change (typing, pasting, undo,
+    /// loading a note) restyles just the lines it touched, once the text has
+    /// taken it in: restyling any earlier (in willProcessEditing) widens the edit
+    /// to the whole line, and the cursor jumps to the line's end after every key.
     nonisolated func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                                  range editedRange: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
-        Self.styleToDos(in: textStorage, lines: (textStorage.string as NSString).lineRange(for: editedRange))
+        let lines = (textStorage.string as NSString).lineRange(for: editedRange)
+        MainActor.assumeIsolated { restyle(lines: lines) }
     }
 
-    /// Done to-dos among whole `lines` grey and struck through, the rest as usual.
-    nonisolated private static func styleToDos(in textStorage: NSTextStorage, lines: NSRange) {
-        let text = textStorage.string
-        textStorage.removeAttribute(.strikethroughStyle, range: lines)
-        textStorage.addAttribute(.foregroundColor, value: NSColor.textColor, range: lines)
-        for item in Checklist.items(in: text, range: lines) where item.isDone {
-            textStorage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: item.line)
-            textStorage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: item.words)
+    /// Whole `lines` restyled, and the lines from the top to just past the
+    /// title if the change was there: it may have made another line the title,
+    /// or left the one that was.
+    private func restyle(lines: NSRange) {
+        guard let storage = textStorage else { return }
+        let text = storage.string as NSString
+        let title = SoftMarkdown.titleLine(in: text)
+        var range = lines
+        let titleEnd = title.map { NSMaxRange(text.lineRange(for: $0)) } ?? text.length
+        if lines.location <= titleEnd {
+            let next = titleEnd < text.length ? NSMaxRange(text.lineRange(for: NSRange(location: titleEnd, length: 0))) : text.length
+            range = NSUnionRange(lines, NSRange(location: 0, length: next))
         }
+        style(lines: range, title: title)
+    }
+
+    /// Every line restyled, as one change to how it looks.
+    private func restyleAll() {
+        guard let storage = textStorage else { return }
+        storage.beginEditing()
+        style(lines: NSRange(location: 0, length: storage.length), title: SoftMarkdown.titleLine(in: storage.string as NSString))
+        storage.endEditing()
+    }
+
+    /// Sizes for `#` to `######` headings, and the title, from the plain font's.
+    private static let headingScales: [CGFloat] = [1.38, 1.23, 1.12, 1, 1, 1]
+    private static let titleScale: CGFloat = 1.15
+
+    /// Styles whole `lines`; `title` is the title line, without its line break.
+    private func style(lines: NSRange, title: NSRange?) {
+        guard let storage = textStorage else { return }
+        let text = storage.string as NSString
+        let base = baseFont.pointSize
+        text.enumerateSubstrings(in: lines, options: [.byLines, .substringNotRequired]) { _, line, whole, _ in
+            let look = SoftMarkdown.line(text.substring(with: line))
+            let isTitle = line == title
+            let size = base * (look.heading.map { Self.headingScales[$0 - 1] } ?? (isTitle ? Self.titleScale : 1))
+            let strong = look.heading != nil || isTitle
+            storage.addAttributes([.font: Self.font(size: size, bold: strong), .foregroundColor: NSColor.textColor], range: whole)
+            storage.removeAttribute(.strikethroughStyle, range: whole)
+            for run in look.runs {
+                let range = NSRange(location: line.location + run.range.location, length: run.range.length)
+                let style = run.style
+                if !style.isDisjoint(with: [.bold, .italic, .code]) {
+                    storage.addAttribute(.font, value: Self.font(size: size, bold: strong || style.contains(.bold),
+                                                                 italic: style.contains(.italic), code: style.contains(.code)),
+                                         range: range)
+                }
+                if style.contains(.mark) { storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: range) }
+                if style.contains(.strike) { storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range) }
+            }
+        }
+        // Done to-dos grey, and their words struck through.
+        for item in Checklist.items(in: storage.string, range: lines) where item.isDone {
+            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: item.line)
+            storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: item.words)
+        }
+    }
+
+    /// The system font at `size`, semibold if `bold`; code in the monospaced
+    /// one, a little smaller so it looks the same size.
+    private static func font(size: CGFloat, bold: Bool, italic: Bool = false, code: Bool = false) -> NSFont {
+        let weight: NSFont.Weight = bold ? .semibold : .regular
+        let font = code ? NSFont.monospacedSystemFont(ofSize: (size * 0.92).rounded(), weight: weight)
+                        : NSFont.systemFont(ofSize: size, weight: weight)
+        guard italic else { return font }
+        // Adding to the traits it has keeps the weight.
+        let traits = font.fontDescriptor.symbolicTraits.union(.italic)
+        return NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(traits), size: font.pointSize) ?? font
     }
 
     // MARK: To-dos and lists
@@ -90,7 +164,7 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
     private func drawStrike(through item: Checklist.Item) {
         guard !Motion.isReduced, item.words.length > 0, let layer, let storage = textStorage,
               NSMaxRange(item.words) <= storage.length else { return }
-        let font = storage.attribute(.font, at: item.words.location, effectiveRange: nil) as? NSFont ?? self.font ?? .systemFont(ofSize: 13)
+        let font = storage.attribute(.font, at: item.words.location, effectiveRange: nil) as? NSFont ?? baseFont
         let path = CGMutablePath()
         for line in lineRects(of: item.words) {
             // Where AppKit draws it: half the x-height above the baseline.
@@ -120,8 +194,7 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
             MainActor.assumeIsolated {
                 stroke.removeFromSuperlayer()
                 // The text's own line, wherever the to-dos are by now.
-                guard let storage = self?.textStorage else { return }
-                Self.styleToDos(in: storage, lines: NSRange(location: 0, length: storage.length))
+                self?.restyleAll()
             }
         }
         stroke.add(draw, forKey: "draw")
@@ -188,6 +261,71 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         return marker.contains(window.convertPoint(toScreen: event.locationInWindow)) ? item : nil
     }
 
+    // MARK: Boxes under the pointer
+
+    private var hoverArea: NSTrackingArea?
+    /// The box under the pointer, lit faintly: `[ ]` or `[x]`.
+    private var hoveredBox: NSRange?
+    private lazy var boxLight: CALayer = {
+        let light = CALayer()
+        light.cornerRadius = 3
+        light.opacity = 0
+        light.zPosition = 1
+        return light
+    }()
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard hoverArea == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        light(checklistItem(at: event)?.box)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        guard hoveredBox != nil else { return }
+        light(nil)
+        NSCursor.arrow.set()  // out of the text too
+    }
+
+    /// Over a box, the pointer is a hand and the box lights up; off it, the
+    /// pointer is the text's again.
+    private func light(_ box: NSRange?) {
+        guard box != hoveredBox else {
+            if box != nil { NSCursor.pointingHand.set() }  // the text view may have set its own meanwhile
+            return
+        }
+        hoveredBox = box
+        (box == nil ? NSCursor.iBeam : NSCursor.pointingHand).set()
+        guard let box, let layer, let rect = lineRects(of: box).first else {
+            Motion.ease(boxLight, "opacity", to: Float(0), duration: 0.12)
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        boxLight.frame = Motion.layerRect(rect.insetBy(dx: -2, dy: 0), in: self)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            boxLight.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.2).cgColor
+        }
+        if boxLight.superlayer !== layer { layer.addSublayer(boxLight) }
+        CATransaction.commit()
+        Motion.ease(boxLight, "opacity", to: Float(1), duration: 0.12)
+    }
+
+    /// The text changed under the light: it goes until the pointer moves again.
+    private func unlightBox() {
+        guard hoveredBox != nil else { return }
+        hoveredBox = nil
+        Motion.ease(boxLight, "opacity", to: Float(0), animated: false)
+    }
+
     /// Return on a list item or to-do starts the next one.
     override func insertNewline(_ sender: Any?) {
         if !hasMarkedText(), let edit = MarkdownList.newline(in: string, selection: selectedRange()) {
@@ -224,11 +362,127 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
             return
         }
         let before = selectedRange()
-        guard let edit = MarkdownList.moveLines(in: string, selection: before, up: event.keyCode == 126) else { return }
+        let up = event.keyCode == 126
+        guard let edit = MarkdownList.moveLines(in: string, selection: before, up: up) else { return }
         breakUndoCoalescing()  // not part of the typing before it
         keepSelectionThroughUndo(before: before, after: edit.selection ?? before)
+        // Held down, the lines just move: one glide at a time.
+        let glide = event.isARepeat ? nil : Glide(moving: edit.range, up: up, in: self)
         apply(edit)
+        glide?.run(in: self)
         scrollRangeToVisible(selectedRange())
+    }
+
+    // MARK: Lines gliding
+
+    /// The lines that ⌥↑ or ⌥↓ swapped, sliding from where they were to where
+    /// they are now: pictures of them as they were, over the text, which is
+    /// hidden there meanwhile. Not with Reduce Motion on, or off screen.
+    @MainActor
+    private struct Glide {
+        let range: NSRange
+        let pictures: [(image: CGImage, from: NSRect, to: NSRect)]
+
+        /// Before the move of whole lines `range` (the moving ones and the one they pass).
+        init?(moving range: NSRange, up: Bool, in view: NoteTextView) {
+            guard !Motion.isReduced, view.layer != nil else { return nil }
+            let text = view.string as NSString
+            let passed = text.lineRange(for: NSRange(location: up ? range.location : NSMaxRange(range) - 1, length: 0))
+            let moving = up ? NSRange(location: NSMaxRange(passed), length: NSMaxRange(range) - NSMaxRange(passed))
+                            : NSRange(location: range.location, length: passed.location - range.location)
+            guard let movingFrame = view.frame(ofLines: moving), let passedFrame = view.frame(ofLines: passed),
+                  view.visibleRect.intersects(movingFrame.union(passedFrame)) else { return nil }
+            // Swapped: the first of the two takes the top, the other follows it.
+            let top = min(movingFrame.minY, passedFrame.minY)
+            let movingTo = up ? top : top + passedFrame.height
+            let passedTo = up ? top + movingFrame.height : top
+            var pictures: [(CGImage, NSRect, NSRect)] = []
+            for (frame, y) in [(movingFrame, movingTo), (passedFrame, passedTo)] {
+                guard let picture = view.picture(of: frame) else { return nil }
+                pictures.append((picture, frame, NSRect(x: frame.minX, y: y, width: frame.width, height: frame.height)))
+            }
+            self.range = range
+            self.pictures = pictures
+        }
+
+        /// After the move: the text there hidden, and the pictures sliding into place.
+        func run(in view: NoteTextView) {
+            guard let layer = view.layer, let hidden = view.textRange(for: range) else { return }
+            view.endGlide()
+            view.textLayoutManager?.addRenderingAttribute(.foregroundColor, value: NSColor.clear, for: hidden)
+            let layers = pictures.map { picture in
+                let slide = CALayer()
+                slide.contents = picture.image
+                slide.contentsScale = view.window?.backingScaleFactor ?? 2
+                slide.zPosition = 1
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                slide.frame = Motion.layerRect(picture.to, in: view)
+                layer.addSublayer(slide)
+                CATransaction.commit()
+                let from = Motion.layerRect(picture.from, in: view)
+                let move = CABasicAnimation(keyPath: "position")
+                move.fromValue = NSValue(point: NSPoint(x: from.midX, y: from.midY))
+                move.toValue = NSValue(point: NSPoint(x: slide.frame.midX, y: slide.frame.midY))
+                move.duration = 0.15
+                move.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                slide.add(move, forKey: "glide")
+                return slide
+            }
+            view.gliding = (layers, hidden)
+            Task { @MainActor [weak view] in
+                try? await Task.sleep(for: .seconds(0.15))
+                guard let view, let gliding = view.gliding, gliding.layers.first === layers.first else { return }
+                view.endGlide()
+            }
+        }
+    }
+
+    /// The pictures sliding, and the text hidden under them.
+    private var gliding: (layers: [CALayer], hidden: NSTextRange)?
+
+    /// Any glide still running ends: the text shows where it is.
+    private func endGlide() {
+        guard let gliding else { return }
+        self.gliding = nil
+        gliding.layers.forEach { $0.removeFromSuperlayer() }
+        textLayoutManager?.removeRenderingAttribute(.foregroundColor, for: gliding.hidden)
+    }
+
+    override func didChangeText() {
+        endGlide()
+        unlightBox()
+        super.didChangeText()
+    }
+
+    /// `range` as TextKit 2 counts it.
+    private func textRange(for range: NSRange) -> NSTextRange? {
+        guard let content = textLayoutManager?.textContentManager,
+              let start = content.location(content.documentRange.location, offsetBy: range.location),
+              let end = content.location(start, offsetBy: range.length) else { return nil }
+        return NSTextRange(location: start, end: end)
+    }
+
+    /// Where whole lines `range` are laid out, however they wrap, the text
+    /// view's width across (view coordinates).
+    private func frame(ofLines range: NSRange) -> NSRect? {
+        guard let layoutManager = textLayoutManager, let lines = textRange(for: range) else { return nil }
+        layoutManager.ensureLayout(for: lines)
+        var frame = NSRect.null
+        layoutManager.enumerateTextLayoutFragments(from: lines.location, options: []) { fragment in
+            guard fragment.rangeInElement.location.compare(lines.endLocation) == .orderedAscending else { return false }
+            frame = frame.union(fragment.layoutFragmentFrame)
+            return true
+        }
+        guard !frame.isNull else { return nil }
+        return NSRect(x: 0, y: frame.minY + textContainerOrigin.y, width: bounds.width, height: frame.height)
+    }
+
+    /// What's drawn in `rect`, as a picture.
+    private func picture(of rect: NSRect) -> CGImage? {
+        guard let bitmap = bitmapImageRepForCachingDisplay(in: rect) else { return nil }
+        cacheDisplay(in: rect, to: bitmap)
+        return bitmap.cgImage
     }
 
     /// ⌘Z puts the cursor back where it was before the next change, and ⇧⌘Z

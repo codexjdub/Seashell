@@ -16,6 +16,12 @@ import SeashellCore
 ///   there, and choosing it here brings that window forward.
 /// - To-dos (`- [ ]`): click the box to tick it; done ones show grey and struck
 ///   through. Return continues the list, ⇧⌘L makes or unmakes to-dos.
+/// - Rows peek at the words after the title, and a note with to-dos has a
+///   ring that fills as they're ticked, a check once they're all done.
+/// - Each note is shown again where it was left (cursor and scroll), for as
+///   long as Seashell runs.
+/// - A new note's row slides in and glows; a note moved to the Trash folds
+///   away; a pinned one moves to the top and its pin drops in.
 @MainActor
 final class NotesPanelController: NSViewController {
     /// Called when a note dragged out of the list was taken by a drop elsewhere.
@@ -34,7 +40,47 @@ final class NotesPanelController: NSViewController {
     private enum Row {
         case draft
         case note(Note)
+
+        var key: RowKey {
+            switch self {
+            case .draft: .draft
+            case .note(let note): .note(note.url.lastPathComponent)
+            }
+        }
     }
+
+    /// A row as the table knows it, from one reload to the next: the new note, or a note's file name.
+    private enum RowKey: Hashable {
+        case draft
+        case note(String)
+    }
+
+    /// The rows the table shows now.
+    private var shownRows: [RowKey] = []
+    /// A row about to move (a note pinned or unpinned) or go (moved to the
+    /// Trash), for the reload that sees it happen to animate; a moment later
+    /// it's too late, and nothing animates.
+    private struct Pending {
+        let key: RowKey
+        let since = CACurrentMediaTime()
+        var isFresh: Bool { CACurrentMediaTime() - since < 2 }
+    }
+    private var pendingMove: Pending?
+    private var pendingRemoval: Pending?
+    /// When the new note's row slid in: it glows, fading over `glowLength`.
+    private var glowStart: CFTimeInterval?
+    private static let glowLength: CFTimeInterval = 2
+    /// Peeks and to-dos of notes, by file name, as of the version they were read from.
+    private var glances: [String: (modified: Date, glance: NoteGlance)] = [:]
+    /// Where each note was left, by file name: shown there again, while Seashell runs.
+    private var leftOff: [String: LeftOff] = [:]
+    private struct LeftOff {
+        let selection: NSRange
+        let scroll: NSPoint
+    }
+    /// The empty note's tips, and whether the one showing has been seen.
+    private var tips = NoteTips()
+    private var tipSeen = false
 
     private var rows: [Row] {
         (isDraft ? [.draft] : []) + notes.map(Row.note)
@@ -67,6 +113,8 @@ final class NotesPanelController: NSViewController {
         super.init(nibName: nil, bundle: nil)
         editor.onSave = { [weak self] in self?.saved($0) }
         windows.onChange = { [weak self] in self?.reloadList() }
+        windows.onEdited = { [weak self] name in self?.refreshRow(named: name) }
+        windows.rowFrame = { [weak self] name in self?.screenFrame(ofRow: .note(name)) }
         // At midnight today's times become "Yesterday", while the panel stays open too.
         dayObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reloadList() }
@@ -120,6 +168,8 @@ final class NotesPanelController: NSViewController {
         editorScroll.autohidesScrollers = true
 
         placeholder.textColor = .tertiaryLabelColor
+        placeholder.maximumNumberOfLines = 0
+        placeholder.lineBreakMode = .byWordWrapping
 
         let divider = NSBox()
         divider.boxType = .separator
@@ -156,6 +206,7 @@ final class NotesPanelController: NSViewController {
             editorScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
             placeholder.topAnchor.constraint(equalTo: editorScroll.topAnchor, constant: 8),
             placeholder.leadingAnchor.constraint(equalTo: editorScroll.leadingAnchor, constant: 11),
+            placeholder.trailingAnchor.constraint(lessThanOrEqualTo: editorScroll.trailingAnchor, constant: -11),
         ])
         // Its paws on the line where the list and editor start; far enough
         // from the right edge to stay clear of the shell on the panel's edge.
@@ -190,12 +241,13 @@ final class NotesPanelController: NSViewController {
         headerHeight?.constant = UIScale.pt(28)
         listWidth?.constant = UIScale.pt(150)
         table.rowHeight = UIScale.pt(38)
-        editor.textView.font = UIScale.font(13)
-        placeholder.font = UIScale.font(13)
+        editor.textView.baseFont = UIScale.font(13)
         // About the shell's size.
         catSize[0].constant = UIScale.pt(Seal.size)
         catSize[1].constant = UIScale.pt(Seal.size) * NotesCat.aspect
         catTrailing?.constant = -UIScale.pt(20)
+        updatePlaceholder()
+        shownRows = rows.map(\.key)
         table.reloadData()
         selectCurrentRow()
     }
@@ -207,6 +259,7 @@ final class NotesPanelController: NSViewController {
            let note = store.notes.first(where: { $0.url.lastPathComponent == name }), !windows.contains(note) {
             open(note)
         }
+        updatePlaceholder(appearing: true)
         cat.shown()
     }
 
@@ -236,13 +289,83 @@ final class NotesPanelController: NSViewController {
             editor.clear()
         }
         notes = newNotes
+        let names = Set(newNotes.map(\.url.lastPathComponent))
+        glances = glances.filter { names.contains($0.key) }
         reloadList()
         updatePlaceholder()
     }
 
+    /// Brings the list up to date. Rows that stay keep their views, refreshed
+    /// in place; one coming or going is put in or taken out on its own, with a
+    /// slide for a new note, a fold for one moved to the Trash, and a move for
+    /// one pinned or unpinned (all at once with Reduce Motion on).
     private func reloadList() {
-        table.reloadData()
+        let old = shownRows
+        let new = rows.map(\.key)
+        shownRows = new
+        if old == new || updateRows(from: old, to: new) {
+            table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<new.count), columnIndexes: [0])
+        } else {
+            table.reloadData()
+        }
         selectCurrentRow()
+    }
+
+    /// Changes the table's rows from `old` to `new` one by one, animating
+    /// what's pending. False if it can't (then the caller reloads them all):
+    /// rows that stay can only change order by one pending move.
+    private func updateRows(from old: [RowKey], to new: [RowKey]) -> Bool {
+        let oldKeys = Set(old)
+        let newKeys = Set(new)
+        guard table.numberOfRows == old.count, oldKeys.count == old.count, newKeys.count == new.count else { return false }
+        let removed = old.indices.filter { !newKeys.contains(old[$0]) }
+        let inserted = new.indices.filter { !oldKeys.contains(new[$0]) }
+        let staying = old.filter(newKeys.contains)
+        let staid = new.filter(oldKeys.contains)
+        let animates = !Motion.isReduced
+        var move: (from: Int, to: Int, key: RowKey)?
+        if staying != staid {
+            guard animates, let pending = pendingMove, pending.isFresh,
+                  staying.filter({ $0 != pending.key }) == staid.filter({ $0 != pending.key }),
+                  let from = staying.firstIndex(of: pending.key), let to = staid.firstIndex(of: pending.key) else { return false }
+            move = (from, to, pending.key)
+            pendingMove = nil
+        }
+        let folding = pendingRemoval.flatMap { $0.isFresh ? $0.key : nil }
+        isSelectingProgrammatically = true
+        defer { isSelectingProgrammatically = false }
+        // Each step counts rows as the one before left them: going from the
+        // bottom up, then the move among the rows that stay, then coming top down.
+        table.beginUpdates()
+        for index in removed.reversed() {
+            let folds = animates && old[index] == folding
+            if folds { pendingRemoval = nil }
+            table.removeRows(at: [index], withAnimation: folds ? [.effectFade, .slideUp] : [])
+        }
+        if let move { table.moveRow(at: move.from, to: move.to) }
+        for index in inserted {
+            let isNew = new[index] == .draft
+            if isNew { glowStart = animates ? CACurrentMediaTime() : nil }
+            table.insertRows(at: [index], withAnimation: animates && isNew ? [.slideDown] : [])
+        }
+        table.endUpdates()
+        if let move, case .note(let name) = move.key, notes.first(where: { $0.url.lastPathComponent == name })?.isPinned == true {
+            // Once the row is on its way up, after its contents are refreshed.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(0.12))
+                guard let self, let row = self.shownRows.firstIndex(of: move.key) else { return }
+                (self.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NoteRowView)?.dropPin()
+            }
+        }
+        return true
+    }
+
+    /// `key`'s row on screen, if the panel is open and the row in view.
+    private func screenFrame(ofRow key: RowKey) -> NSRect? {
+        guard let window = view.window, window.isVisible, let row = shownRows.firstIndex(of: key) else { return nil }
+        let rect = table.rect(ofRow: row).intersection(table.visibleRect)
+        guard !rect.isEmpty else { return nil }
+        return window.convertToScreen(table.convert(rect, to: nil))
     }
 
     /// The row of what's in the editor: the draft, or the open note.
@@ -264,16 +387,35 @@ final class NotesPanelController: NSViewController {
         }
     }
 
-    /// Redraws just the open note's row, for its live title.
+    /// Redraws just the open note's row, for its live title, peek and to-dos.
     private func refreshCurrentRow() {
         guard let row = currentRow else { return }
         table.reloadData(forRowIndexes: [row], columnIndexes: [0])
     }
 
-    private func updatePlaceholder() {
-        placeholder.isHidden = !editor.text.isEmpty
-        placeholder.stringValue = isDraft ? "Type your new note"
+    /// Redraws the row of the note named `name`: edited in its own window.
+    private func refreshRow(named name: String) {
+        guard let row = shownRows.firstIndex(of: .note(name)) else { return }
+        table.reloadData(forRowIndexes: [row], columnIndexes: [0])
+    }
+
+    /// The placeholder, with a tip under it: the next one each time an empty
+    /// note comes into view (`appearing`: the panel is opening on it).
+    private func updatePlaceholder(appearing: Bool = false) {
+        let shows = editor.text.isEmpty
+        if shows, appearing || (placeholder.isHidden && view.window?.isVisible == true) {
+            if tipSeen { tips.advance() }
+            tipSeen = true
+        }
+        placeholder.isHidden = !shows
+        let first = isDraft ? "Type your new note"
             : notes.isEmpty ? "No notes yet. Type here, or press ⌘N." : "Type to start a note"
+        let spacing = NSMutableParagraphStyle()
+        spacing.paragraphSpacingBefore = UIScale.pt(4)
+        let text = NSMutableAttributedString(string: first, attributes: [.font: UIScale.font(13), .foregroundColor: NSColor.tertiaryLabelColor])
+        text.append(NSAttributedString(string: "\n" + tips.current, attributes: [
+            .font: UIScale.font(11), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: spacing]))
+        placeholder.attributedStringValue = text
     }
 
     // MARK: Opening, saving, leaving
@@ -288,6 +430,7 @@ final class NotesPanelController: NSViewController {
         do {
             try editor.load(fresh)
             lastNoteName = fresh.url.lastPathComponent
+            if let place = leftOff[fresh.url.lastPathComponent] { show(place) }
         } catch {
             // Left as it is: shown blank, leaving it would send it to the Trash.
             lastNoteName = nil
@@ -295,6 +438,16 @@ final class NotesPanelController: NSViewController {
         }
         updatePlaceholder()
         selectCurrentRow()
+    }
+
+    /// The cursor and scroll as they were left, as far as the text goes now.
+    private func show(_ place: LeftOff) {
+        let textView = editor.textView
+        let length = (textView.string as NSString).length
+        let location = min(place.selection.location, length)
+        textView.setSelectedRange(NSRange(location: location, length: min(place.selection.length, length - location)))
+        if let layoutManager = textView.textLayoutManager { layoutManager.ensureLayout(for: layoutManager.documentRange) }
+        textView.scroll(place.scroll)
     }
 
     /// Puts the keyboard in the editor.
@@ -351,12 +504,15 @@ final class NotesPanelController: NSViewController {
             note("empty new note discarded")
         }
         guard let leaving = editor.note else { return true }
+        let place = LeftOff(selection: editor.textView.selectedRange(), scroll: editor.textView.visibleRect.origin)
+        leftOff[leaving.url.lastPathComponent] = nil
         do {
             if editor.isBlank {
                 try store.library.delete(leaving)
                 lastNoteName = nil
             } else {
                 lastNoteName = try editor.renameToFirstLine()?.url.lastPathComponent
+                if let name = lastNoteName { leftOff[name] = place }
             }
         } catch {
             Log.error("Couldn’t tidy up note \(leaving.title): \(error.localizedDescription)")
@@ -444,6 +600,8 @@ final class NotesPanelController: NSViewController {
     @objc private func openInWindow(_ sender: NSMenuItem) {
         guard var target = menuNote(sender) else { return }
         note("Open in Its Own Window \(target.title)")
+        // Taken now: leaving the note may rename it.
+        let row = screenFrame(ofRow: .note(target.url.lastPathComponent))
         if target.url.lastPathComponent == editor.note?.url.lastPathComponent {
             // Leaving it saves it and renames it to its first line (or trashes it if empty).
             guard leaveCurrent(), let name = lastNoteName,
@@ -452,7 +610,7 @@ final class NotesPanelController: NSViewController {
             lastNoteName = nil
             updatePlaceholder()
         }
-        windows.open(target, below: view.window?.frame)
+        windows.open(target, below: view.window?.frame, from: row)
     }
 
     @objc private func openWith(_ sender: NSMenuItem) {
@@ -515,6 +673,7 @@ final class NotesPanelController: NSViewController {
     @objc private func togglePin(_ sender: NSMenuItem) {
         guard let target = menuNote(sender) else { return }
         note("\(target.isPinned ? "Unpin" : "Pin") \(target.title)")
+        pendingMove = Pending(key: .note(target.url.lastPathComponent))
         do {
             try store.library.setPinned(target, !target.isPinned)
             if !target.isPinned { cat.react(.pinned) }
@@ -547,6 +706,7 @@ final class NotesPanelController: NSViewController {
     /// The new note, which has no file yet, just goes.
     private func discardDraft() {
         note("new note discarded")
+        pendingRemoval = Pending(key: .draft)
         isDraft = false
         editor.clear()  // with nothing waiting to be saved
         reloadList()
@@ -558,6 +718,8 @@ final class NotesPanelController: NSViewController {
         // Its window saves what it has, then closes, so the Trash gets the
         // latest. If it can't save, it stays open with the text, and the note stays.
         guard windows.closeForTrash(target) else { return note("\(target.title) stays: its window couldn’t save") }
+        pendingRemoval = Pending(key: .note(target.url.lastPathComponent))
+        leftOff[target.url.lastPathComponent] = nil
         if target.url.lastPathComponent == editor.note?.url.lastPathComponent {
             // Don't save or rename what's about to go: the editor lets go of it unsaved.
             editor.clear()
@@ -623,18 +785,45 @@ extension NotesPanelController: NSTableViewDataSource, NSTableViewDelegate {
         func typed() -> String? { editor.isBlank ? nil : NoteNaming.title(for: editor.text) }
         switch rows[row] {
         case .draft:
-            cell.show(title: typed() ?? "New Note", detail: "Not saved yet", edited: nil, pinned: false, windowed: false)
+            cell.show(name: nil, title: typed() ?? "New Note", detail: "Not saved yet", glance: NoteGlance(text: editor.text),
+                      edited: nil, pinned: false, windowed: false)
         case .note(let note):
             let isOpen = note.url.lastPathComponent == editor.note?.url.lastPathComponent
-            cell.show(title: isOpen ? (typed() ?? note.title) : note.title,
-                      detail: NoteDate.short(note.modified), edited: note.modified,
+            cell.show(name: note.url.lastPathComponent, title: isOpen ? (typed() ?? note.title) : note.title,
+                      detail: NoteDate.short(note.modified), glance: glance(of: note), edited: note.modified,
                       pinned: note.isPinned, windowed: windows.contains(note))
         }
         return cell
     }
 
+    /// `note`'s peek and to-dos: as typed if it's open, here or in its own
+    /// window; otherwise from its file, read once for each version. A note
+    /// that's only in iCloud has none: it isn't downloaded for a peek.
+    private func glance(of note: Note) -> NoteGlance? {
+        let name = note.url.lastPathComponent
+        if name == editor.note?.url.lastPathComponent { return NoteGlance(text: editor.text) }
+        if let text = windows.text(of: note) { return NoteGlance(text: text) }
+        if let known = glances[name], known.modified == note.modified { return known.glance }
+        switch CloudStatus.state(of: note.url) {
+        case .cloudOnly, .downloading: return nil
+        case .local, .downloaded: break
+        }
+        guard let text = try? store.library.read(note) else { return nil }
+        let glance = NoteGlance(text: text)
+        glances[name] = (note.modified, glance)
+        return glance
+    }
+
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         NoteSelectionRowView()
+    }
+
+    /// A new note's row glows for a moment after it slides in, whenever its row view is made.
+    func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
+        guard let start = glowStart, isDraft, row == 0 else { return }
+        let elapsed = CACurrentMediaTime() - start
+        guard elapsed < Self.glowLength else { return glowStart = nil }
+        (rowView as? NoteSelectionRowView)?.glow(elapsed: elapsed, of: Self.glowLength)
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -696,8 +885,9 @@ extension NotesPanelController: NSTableViewDataSource, NSTableViewDelegate {
     }
 }
 
-/// A row in the notes list: title and when it was last edited, with a pin if
-/// it's pinned and a window if it's open in its own.
+/// A row in the notes list: title, then when it was last edited and a peek at
+/// what's in it, with a pin if it's pinned, a window if it's open in its own,
+/// and a ring for its to-dos if it has any.
 @MainActor
 final class NoteRowView: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("NoteRow")
@@ -706,6 +896,12 @@ final class NoteRowView: NSTableCellView {
     private let pin = NSImageView()
     private let windowBadge = NSImageView()
     private lazy var badges = NSStackView(views: [windowBadge, pin])
+    private let ring = ToDoRing()
+    private var ringSize: NSLayoutConstraint?
+    private var ringGaps: [NSLayoutConstraint] = []
+    /// The note shown (its file name, or nil for a new one), so a reused row
+    /// doesn't animate one note's ring from another's.
+    private var shownName: String?
 
     init() {
         super.init(frame: .zero)
@@ -713,7 +909,9 @@ final class NoteRowView: NSTableCellView {
         title.font = .systemFont(ofSize: 12, weight: .semibold)
         title.lineBreakMode = .byTruncatingTail
         date.font = .systemFont(ofSize: 10)
-        date.textColor = .secondaryLabelColor
+        date.lineBreakMode = .byTruncatingTail
+        date.maximumNumberOfLines = 1
+        date.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let stack = NSStackView(views: [title, date])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -722,43 +920,87 @@ final class NoteRowView: NSTableCellView {
             badge.contentTintColor = .secondaryLabelColor
             badge.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
+        pin.wantsLayer = true
         badges.spacing = 3
         badges.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for view in [stack, badges] {
+        for view in [stack, badges, ring] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
-        // The badges sit at the end of the title line; the date can run on under them.
-        NSLayoutConstraint.activate([
+        let ringSize = ring.widthAnchor.constraint(equalToConstant: 0)
+        self.ringSize = ringSize
+        ringGaps = [stack.trailingAnchor.constraint(lessThanOrEqualTo: ring.leadingAnchor),
+                    badges.trailingAnchor.constraint(equalTo: ring.leadingAnchor)]
+        // The badges sit at the end of the title line; the date and peek can
+        // run on under them, up to the ring, which is at the end of the row.
+        NSLayoutConstraint.activate(ringGaps + [
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             title.trailingAnchor.constraint(lessThanOrEqualTo: badges.leadingAnchor, constant: -3),
-            badges.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             badges.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+            ring.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            ring.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ringSize,
+            ring.heightAnchor.constraint(equalTo: ring.widthAnchor),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    /// `detail`: the short date (or "Not saved yet"); `edited`: when, in full, for the tooltip.
-    func show(title text: String, detail: String, edited: Date?, pinned: Bool, windowed: Bool) {
+    /// `detail`: the short date (or "Not saved yet"); `edited`: when, in full,
+    /// for the tooltip; `name`: the note's file name, nil for a new note.
+    func show(name: String?, title text: String, detail: String, glance: NoteGlance?, edited: Date?, pinned: Bool, windowed: Bool) {
         title.font = UIScale.font(12, weight: .semibold)
-        date.font = UIScale.font(10)
         title.stringValue = text
-        date.stringValue = detail
+        // One line, cut short with "…" (styled text brings its own line breaking).
+        let oneLine = NSMutableParagraphStyle()
+        oneLine.lineBreakMode = .byTruncatingTail
+        let line = NSMutableAttributedString(string: detail, attributes: [
+            .font: UIScale.font(10), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: oneLine])
+        if let peek = glance?.peek, !peek.isEmpty {
+            line.append(NSAttributedString(string: "  " + peek, attributes: [
+                .font: UIScale.font(10), .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: oneLine]))
+        }
+        date.attributedStringValue = line
         pin.image = pinned ? NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pinned")?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: UIScale.pt(9), weight: .semibold)) : nil
         pin.isHidden = !pinned
         windowBadge.image = windowed ? NSImage(systemSymbolName: "macwindow", accessibilityDescription: "In its own window")?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: UIScale.pt(9), weight: .semibold)) : nil
         windowBadge.isHidden = !windowed
+
+        let todos = glance.flatMap { $0.total > 0 ? (done: $0.done, total: $0.total) : nil }
+        ring.show(done: todos?.done ?? 0, of: todos?.total ?? 0, animated: name == shownName)
+        ring.isHidden = todos == nil
+        ringSize?.constant = todos == nil ? 0 : UIScale.pt(13)
+        ringGaps.forEach { $0.constant = todos == nil ? 0 : -4 }
+        shownName = name
+
         let notes = [pinned ? "Pinned" : nil, windowed ? "In its own window" : nil].compactMap { $0 }
-        tipDetails = (notes.isEmpty ? [] : [notes.joined(separator: ", ")]) + (edited.map { ["Edited \(NoteDate.full($0))"] } ?? [])
+        tipDetails = (notes.isEmpty ? [] : [notes.joined(separator: ", ")])
+            + (todos.map { [$0.done == $0.total ? "All \($0.total) to-dos done" : "\($0.done) of \($0.total) to-dos done"] } ?? [])
+            + (edited.map { ["Edited \(NoteDate.full($0))"] } ?? [])
         needsLayout = true
     }
 
-    /// What hovering adds to the row: what its badges mean and the full date.
+    /// Just pinned: the pin drops in with a small bounce.
+    func dropPin() {
+        guard !Motion.isReduced, !pin.isHidden, let layer = pin.layer else { return }
+        let drop = CASpringAnimation(keyPath: "transform.translation.y")
+        drop.fromValue = 8 * Motion.upward(for: layer)
+        drop.toValue = 0
+        drop.damping = 9
+        drop.stiffness = 300
+        drop.duration = drop.settlingDuration
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.12
+        layer.add(drop, forKey: "drop")
+        layer.add(fade, forKey: "fade")
+    }
+
+    /// What hovering adds to the row: what its badges and ring mean, and the full date.
     private var tipDetails: [String] = []
 
     /// Hovering shows the title too, but only when it's cut short, which is
@@ -771,12 +1013,116 @@ final class NoteRowView: NSTableCellView {
     }
 }
 
+/// A note's to-dos in its row: a ring that fills as they're ticked, and a
+/// check inside once they're all done.
+@MainActor
+final class ToDoRing: NSView {
+    private let track = CAShapeLayer()
+    private let arc = CAShapeLayer()
+    private let check = CAShapeLayer()
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        for shape in [track, arc, check] {
+            shape.fillColor = nil
+            shape.lineCap = .round
+            shape.lineJoin = .round
+            layer?.addSublayer(shape)
+        }
+        arc.strokeEnd = 0
+        check.opacity = 0
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// `done` of `total` ticked; easing there from what it showed if `animated`.
+    func show(done: Int, of total: Int, animated: Bool) {
+        let fraction = total > 0 ? CGFloat(done) / CGFloat(total) : 0
+        let allDone = total > 0 && done == total
+        Motion.ease(arc, "strokeEnd", to: fraction, duration: 0.25, animated: animated)
+        Motion.ease(check, "opacity", to: Float(allDone ? 1 : 0), duration: 0.2, animated: animated)
+        setAccessibilityElement(total > 0)
+        setAccessibilityRole(.progressIndicator)
+        setAccessibilityLabel(allDone ? "All \(total) to-dos done" : "\(done) of \(total) to-dos done")
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let width = max(1.5, bounds.width * 0.15)
+        let circle = bounds.insetBy(dx: width / 2, dy: width / 2)
+        // From the top, clockwise.
+        let path = CGMutablePath()
+        path.addArc(center: CGPoint(x: circle.midX, y: circle.midY), radius: circle.width / 2,
+                    startAngle: .pi / 2, endAngle: .pi / 2 - 2 * .pi, clockwise: true)
+        for shape in [track, arc] {
+            shape.frame = bounds
+            shape.path = path
+            shape.lineWidth = width
+        }
+        let mark = CGMutablePath()
+        mark.move(to: CGPoint(x: bounds.width * 0.3, y: bounds.height * 0.5))
+        mark.addLine(to: CGPoint(x: bounds.width * 0.45, y: bounds.height * 0.35))
+        mark.addLine(to: CGPoint(x: bounds.width * 0.71, y: bounds.height * 0.65))
+        check.frame = bounds
+        check.path = mark
+        check.lineWidth = width
+        CATransaction.commit()
+        updateColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            track.strokeColor = NSColor.labelColor.withAlphaComponent(0.15).cgColor
+            arc.strokeColor = NSColor.systemGreen.cgColor
+            check.strokeColor = NSColor.systemGreen.cgColor
+        }
+    }
+}
+
 /// The selected note is a stronger yellow than the Notes card, whether or not
 /// the list has focus.
 /// Under the pointer, an unselected row gets a fainter yellow.
 final class NoteSelectionRowView: NSTableRowView {
     var isHovered = false {
         didSet { if isHovered != oldValue { needsDisplay = true } }
+    }
+    private var glowLayer: CALayer?
+
+    /// A new note's row: lit a stronger yellow, fading over `length`, `elapsed` into it.
+    func glow(elapsed: CFTimeInterval, of length: CFTimeInterval) {
+        guard !Motion.isReduced else { return }
+        wantsLayer = true
+        guard let layer else { return }
+        let glow = glowLayer ?? CALayer()
+        glowLayer = glow
+        glow.cornerRadius = 5
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            glow.backgroundColor = NoteTint.color.withAlphaComponent(0.45).cgColor
+        }
+        if glow.superlayer !== layer { layer.insertSublayer(glow, at: 0) }
+        needsLayout = true
+        glow.opacity = 0
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1 - elapsed / length
+        fade.toValue = 0
+        fade.duration = length - elapsed
+        glow.add(fade, forKey: "glow")
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glowLayer?.frame = bounds.insetBy(dx: 4, dy: 1)
+        CATransaction.commit()
     }
 
     override func drawSelection(in dirtyRect: NSRect) {

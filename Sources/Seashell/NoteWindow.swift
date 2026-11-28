@@ -12,6 +12,11 @@ final class NoteWindows {
 
     /// A window opened, closed, or its note renamed: the panel's list marks them.
     var onChange: (() -> Void)?
+    /// A note was edited in its window (its file name): the panel's row follows it as typed.
+    var onEdited: ((String) -> Void)?
+    /// Where a note's row is in the panel (by file name), if it's open and the
+    /// row in view: a window closing shrinks back into it.
+    var rowFrame: ((String) -> NSRect?)?
 
     private let store: NotesStore
     /// By the note's file name.
@@ -25,10 +30,15 @@ final class NoteWindows {
         windows[note.url.lastPathComponent] != nil
     }
 
+    /// Its text as typed so far, if `note` is open in a window.
+    func text(of note: Note) -> String? {
+        windows[note.url.lastPathComponent]?.text
+    }
+
     /// Opens `note` in its own window by the pointer, or brings its window
     /// forward. Opened from the panel (`below` its frame), it goes under the
-    /// panel rather than behind it.
-    func open(_ note: Note, below panel: NSRect? = nil) {
+    /// panel rather than behind it, growing out of the note's `row` (on screen).
+    func open(_ note: Note, below panel: NSRect? = nil, from row: NSRect? = nil) {
         if let window = windows[note.url.lastPathComponent] {
             window.bringForward()
             return
@@ -39,7 +49,7 @@ final class NoteWindows {
         } catch {
             return Alerts.showError("Couldn’t open “\(note.title)”", error)
         }
-        window.show(frame: nil, below: panel)
+        window.show(frame: nil, below: panel, from: row)
         window.bringForward()
         save()
         onChange?()
@@ -87,6 +97,14 @@ final class NoteWindows {
     private func make(_ note: Note, pinned: Bool = true) throws -> NoteWindow {
         let window = try NoteWindow(note: note, store: store, pinned: pinned)
         window.onStateChange = { [weak self] in self?.save() }
+        window.onEdited = { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.onEdited?(window.name)
+        }
+        window.closingInto = { [weak self, weak window] in
+            guard let self, let window else { return nil }
+            return self.rowFrame?(window.name)
+        }
         window.onRenamed = { [weak self, weak window] old in
             guard let self, let window else { return }
             self.windows[old] = nil
@@ -138,6 +156,12 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     var onClose: (() -> Void)?
     /// Moved, resized, pinned or unpinned: what's kept for next time changed.
     var onStateChange: (() -> Void)?
+    /// Typed in, or a to-do ticked.
+    var onEdited: (() -> Void)?
+    /// Where closing shrinks it to (on screen); nil to fade out where it is.
+    var closingInto: (() -> NSRect?)?
+    /// Its text as typed so far.
+    var text: String { editor.text }
 
     private static let size = NSSize(width: 280, height: 260)
     private static let titleBarHeight: CGFloat = 28
@@ -166,8 +190,9 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     }
 
     /// At `frame` (kept on a screen), or by the pointer: just below `panel`
-    /// if the pointer is on it, since the panel would cover it.
-    func show(frame: NSRect?, below panel: NSRect? = nil) {
+    /// if the pointer is on it, since the panel would cover it. Growing out
+    /// of `origin` (on screen) if given, unless Reduce Motion is on.
+    func show(frame: NSRect?, below panel: NSRect? = nil, from origin: NSRect? = nil) {
         var target = frame ?? NSRect(origin: .zero, size: NSSize(width: UIScale.pt(Self.size.width),
                                                                  height: UIScale.pt(Self.size.height)))
         if frame == nil {
@@ -184,8 +209,20 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
             target.origin.x = min(max(target.minX, visible.minX), visible.maxX - target.width)
             target.origin.y = min(max(target.minY, visible.minY), visible.maxY - target.height)
         }
-        window.setFrame(target, display: true)
+        guard let origin, !Motion.isReduced else {
+            window.setFrame(target, display: true)
+            window.orderFrontRegardless()
+            return
+        }
+        window.setFrame(origin, display: false)
+        window.alphaValue = 0
         window.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.22
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.3, 1)
+            window.animator().setFrame(target, display: true)
+            window.animator().alphaValue = 1
+        }
     }
 
     func bringForward() {
@@ -234,11 +271,26 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         return true
     }
 
+    /// Shrinks back into its row in the panel if that's in view, or fades;
+    /// at once with Reduce Motion on.
     private func dismiss() {
         isClosing = true
         editor.discardEdits()
-        window.orderOut(nil)
+        let row = closingInto?()
         onClose?()
+        guard !Motion.isReduced else { return window.orderOut(nil) }
+        let window = window
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = row == nil ? 0.15 : 0.18
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            if let row { window.animator().setFrame(row, display: true) }
+            window.animator().alphaValue = 0
+        }, completionHandler: {
+            MainActor.assumeIsolated {
+                window.orderOut(nil)
+                window.alphaValue = 1
+            }
+        })
     }
 
     /// After a save, rename or reload: its title, and its name for NoteWindows
@@ -276,6 +328,7 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     func textDidChange(_ notification: Notification) {
         editor.textChanged()
         title.stringValue = editor.isBlank ? (editor.note?.title ?? title.stringValue) : NoteNaming.title(for: editor.text)
+        onEdited?()
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -307,7 +360,7 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private func applyTextSize() {
         _ = TextSizeSetting.shared.size
         title.font = UIScale.font(12, weight: .semibold)
-        editor.textView.font = UIScale.font(13)
+        editor.textView.baseFont = UIScale.font(13)
         pinSize.forEach { $0.constant = UIScale.pt(16) }
         pinButton.showPin(isPinned, pointSize: 9)
     }
