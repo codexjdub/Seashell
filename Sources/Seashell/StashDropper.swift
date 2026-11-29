@@ -287,8 +287,8 @@ final class StashDropper {
     // MARK: Put Back and Move to Trash
 
     /// Put Back, as one ⌘Z step: undo brings them back onto their shelves.
-    /// The names of those put back, for the pill.
-    func putBack(_ urls: [URL]) async -> [String] {
+    /// The names of those put back, and the step, for the pill.
+    func putBack(_ urls: [URL]) async -> (names: [String], step: StashUndoHistory.Step) {
         let step = history.begin()
         step.expect()
         defer { step.landed() }
@@ -305,20 +305,20 @@ final class StashDropper {
             }
         }
         store.reload(around: urls)
-        return done
+        return (done, step)
     }
 
     /// Move to Trash, as one ⌘Z step. The items leave their shelves at once
     /// but stay on disk until `finishTrashing` (when the pill saying so goes),
     /// so until then ⌘Z keeps them. Should Seashell stop before then, they're
-    /// still on their shelves. The names, for the pill.
-    func moveToTrash(_ urls: [URL]) -> [String] {
+    /// still on their shelves. The names, and the step, for the pill.
+    func moveToTrash(_ urls: [URL]) -> (names: [String], step: StashUndoHistory.Step) {
         if !urls.isEmpty { Sounds.play(.trashed) }
         let step = history.begin()
         for url in urls { step.record(.heldForTrash(url)) }
         waitingForTrash.formUnion(urls)
         store.holdForTrash(urls)
-        return urls.map(\.lastPathComponent)
+        return (urls.map(\.lastPathComponent), step)
     }
 
     /// Those of `urls` still held back go to the Trash now.
@@ -372,37 +372,56 @@ final class StashDropper {
         isUndoing = true
         defer { isUndoing = false }
         while let step = history.popLatest() {
-            if step.isLanding {
-                Log.info("Undo: waiting for the last drop to land")
-                if !(await step.untilLanded(within: Self.landingWait)) {
-                    Log.info("Undo: the drop hasn’t finished landing after \(Self.landingWait); taking back what has")
-                }
-            }
-            let changes = step.takeBack()
-            guard !changes.isEmpty else {
-                Log.info("Undo: the last drop landed with nothing; taking back the one before")
-                continue
-            }
-            let held = changes.compactMap(\.heldForTrash)
-            if !held.isEmpty {
-                let kept = held.filter { waitingForTrash.remove($0) != nil }
-                store.release(kept)
-                Log.info("Undo: \(kept.count) of \(held.count) kept from the Trash")
-                return !kept.isEmpty
-            }
-            // Items since moved, renamed or trashed are left alone.
-            let present = changes.filter { FileManager.default.fileExists(atPath: $0.item.path(percentEncoded: false)) }
-            Log.info("Undo: \(present.count) of \(changes.count) \(changes.count == 1 ? "item" : "items") from the last drop")
-            guard !present.isEmpty else { return false }
-            let mover = self.mover
-            let newestFirst = Array(present.reversed())
-            let results = await Task.detached { mover.undo(newestFirst) }.value
-            for (change, result) in zip(newestFirst, results) {
-                if case .failure(let error) = result { report("Couldn’t undo “\(change.item.lastPathComponent)”", error) }
-            }
-            return true
+            if let undone = await takeBack(step) { return undone }
+            Log.info("Undo: the last drop landed with nothing; taking back the one before")
         }
         return false
+    }
+
+    /// A pill's Undo: takes back `step`, what the pill says, even after
+    /// something newer was done elsewhere (another shelf, the menu bar icon),
+    /// which ⌘Z would take back instead. False if there was nothing left to
+    /// take back (⌘Z already did), or an earlier undo is still waiting.
+    func undo(_ step: StashUndoHistory.Step) async -> Bool {
+        guard !isUndoing else { return false }
+        guard history.take(step) else {
+            Log.info("Undo: the pill’s step was already taken back")
+            return false
+        }
+        isUndoing = true
+        defer { isUndoing = false }
+        return await takeBack(step) ?? false
+    }
+
+    /// Undoes `step`, already out of the history, once it has landed. Nil if
+    /// it landed with nothing to take back; false if all it had is gone.
+    private func takeBack(_ step: StashUndoHistory.Step) async -> Bool? {
+        if step.isLanding {
+            Log.info("Undo: waiting for the drop to land")
+            if !(await step.untilLanded(within: Self.landingWait)) {
+                Log.info("Undo: the drop hasn’t finished landing after \(Self.landingWait); taking back what has")
+            }
+        }
+        let changes = step.takeBack()
+        guard !changes.isEmpty else { return nil }
+        let held = changes.compactMap(\.heldForTrash)
+        if !held.isEmpty {
+            let kept = held.filter { waitingForTrash.remove($0) != nil }
+            store.release(kept)
+            Log.info("Undo: \(kept.count) of \(held.count) kept from the Trash")
+            return !kept.isEmpty
+        }
+        // Items since moved, renamed or trashed are left alone.
+        let present = changes.filter { FileManager.default.fileExists(atPath: $0.item.path(percentEncoded: false)) }
+        Log.info("Undo: \(present.count) of \(changes.count) \(changes.count == 1 ? "item" : "items") from the drop")
+        guard !present.isEmpty else { return false }
+        let mover = self.mover
+        let newestFirst = Array(present.reversed())
+        let results = await Task.detached { mover.undo(newestFirst) }.value
+        for (change, result) in zip(newestFirst, results) {
+            if case .failure(let error) = result { report("Couldn’t undo “\(change.item.lastPathComponent)”", error) }
+        }
+        return true
     }
 
     /// Once a promised file has moved into a shelf (or couldn't), what's left of

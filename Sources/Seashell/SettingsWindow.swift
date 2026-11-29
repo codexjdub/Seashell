@@ -219,7 +219,7 @@ final class SettingsWindow: NSObject {
             [Self.label("Notes:"), catCheckbox],
             [empty, Self.note("A grey cat lies on the Notes header and reacts to what you do. Click it to pet it. While it’s there, Seashell’s sounds are the cat’s.")],
             [Self.label("Sounds:"), soundsCheckbox],
-            [empty, Self.note("Soft ones when something lands on a shelf or goes to the Trash, and when a note’s last to-do is ticked. Quiet while the Mac’s interface sound effects are off.")],
+            [empty, Self.note("Soft ones when something lands on a shelf or goes to the Trash, when you make a note, and when you tick a to-do (a fuller one for a note’s last). Quiet while the Mac’s interface sound effects are off.")],
         ])
         grid.rowSpacing = 8
         grid.columnSpacing = 8

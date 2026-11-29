@@ -67,8 +67,9 @@ final class AppSettings {
         }
     }
 
-    /// Soft sounds when something lands, goes to the Trash, or a to-do list is
-    /// done; the cat's while the notes cat is on. On at first.
+    /// Soft sounds when something lands, goes to the Trash, a note is made or
+    /// a to-do is ticked (a fuller one for a note's last); the cat's while the
+    /// notes cat is on. On at first.
     var playsSounds: Bool {
         didSet {
             UserDefaults.standard.set(playsSounds, forKey: Key.playsSounds)

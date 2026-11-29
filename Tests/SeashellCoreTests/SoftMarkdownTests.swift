@@ -103,4 +103,13 @@ struct SoftMarkdownTests {
         #expect(SoftMarkdown.titleLine(in: "\n \n") == nil)
         #expect(SoftMarkdown.titleLine(in: "") == nil)
     }
+
+    @Test func theNextLineWithWordsSkipsBlankOnes() {
+        // A new title typed above the old one: the old one is the next line with words.
+        let text = "W\n\n  \nGroceries\nmilk" as NSString
+        #expect(SoftMarkdown.lineWithWords(in: text, from: 2) == NSRange(location: 6, length: 9))
+        #expect(SoftMarkdown.lineWithWords(in: text, from: 16) == NSRange(location: 16, length: 4))
+        #expect(SoftMarkdown.lineWithWords(in: "a\n\n \n", from: 2) == nil)
+        #expect(SoftMarkdown.lineWithWords(in: "a", from: 1) == nil)
+    }
 }

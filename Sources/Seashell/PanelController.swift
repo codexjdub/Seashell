@@ -236,8 +236,9 @@ final class PanelController: NSObject, NSWindowDelegate {
         if isOut { return openOut(reason: reason) }
         guard let screen = screen ?? NSScreen.underPointer ?? NSScreen.main else { return }
         // Already open there: nothing to do (comparing frames would restart the
-        // slide-in whenever they differ by a fraction of a point).
-        if isShowing, screen.displayID == openDisplay { return }
+        // slide-in whenever they differ by a fraction of a point). Lifted by a
+        // push up that turned back into a pull down, it settles back into place.
+        if isShowing, screen.displayID == openDisplay { return endPeek() }
         let frame = windowFrame(on: screen)
 
         let slidesDown = !isOpen
@@ -402,7 +403,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     func close(reason: String) {
-        guard isOpen else { return }
+        // Peeking out from a pull down that turned back into a push up: back under the menu bar.
+        guard isOpen else { return endPeek() }
         peek = nil  // lifted by a push: it goes on up from there
         isOpen = false
         openDisplay = nil
@@ -433,10 +435,11 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// A pull down at the top edge, part of the way (`fraction` of it): the
     /// panel's bottom peeks out from under the menu bar as far as the fingers
     /// have gone, without opening (no keyboard, nothing marked seen). Not
-    /// with Reduce Motion on, taken out, or already open.
+    /// with Reduce Motion on, taken out, or already open. A push up turned
+    /// back into a pull down: the open panel settles back into place.
     func peekOpen(_ fraction: Double, on screen: NSScreen) {
-        guard !Motion.isReduced, !isOut, !isOpen else { return }
         if case .closing? = peek { return endPeek() }
+        guard !Motion.isReduced, !isOut, !isOpen else { return }
         let home: CGRect
         if case .opening(let display, let place)? = peek, display == screen.displayID {
             home = place
@@ -453,10 +456,11 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     /// A push up at the top edge, part of the way: the open panel lifts
-    /// toward the menu bar as far as the fingers have gone.
+    /// toward the menu bar as far as the fingers have gone. A pull down
+    /// turned back into a push up: the peek goes back under the menu bar.
     func peekClosed(_ fraction: Double) {
-        guard !Motion.isReduced, !isOut, isOpen else { return }
         if case .opening? = peek { return endPeek() }
+        guard !Motion.isReduced, !isOut, isOpen else { return }
         let home: CGRect
         if case .closing(let place)? = peek {
             home = place

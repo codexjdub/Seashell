@@ -2,7 +2,8 @@ import AppKit
 import SeashellCore
 
 /// A pill at the bottom of a shelf saying what just happened to some items
-/// ("Moved 2 items to “Work”"), with an Undo button that does what ⌘Z does.
+/// ("Moved 2 items to “Work”"), with an Undo button that takes that back
+/// (what ⌘Z does, unless something newer was done elsewhere since).
 /// It goes after 4 seconds, when hidden (its shelf goes away, something else
 /// is done) or when it says something new. It rises into place; with Reduce
 /// Motion on, it just appears.
@@ -108,6 +109,12 @@ final class UndoPill: NSView {
                 animator().alphaValue = 1
                 bottom?.animator().constant = -bottomInset
                 superview?.layoutSubtreeIfNeeded()
+            }
+        } else if alphaValue < 1 {
+            // Shown again while it faded out: back in from where the fade got to.
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.15
+                animator().alphaValue = 1
             }
         }
         hideLater?.cancel()

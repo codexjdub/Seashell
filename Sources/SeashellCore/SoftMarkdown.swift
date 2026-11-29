@@ -122,13 +122,20 @@ public enum SoftMarkdown {
     /// The title: the first line with more than spaces in it (as NoteNaming
     /// takes it), without its line break. Nil if there's none.
     public static func titleLine(in text: NSString) -> NSRange? {
-        var title: NSRange?
-        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byLines) { line, range, _, stop in
+        lineWithWords(in: text, from: 0)
+    }
+
+    /// The first line from `location` (a line's start) on with more than
+    /// spaces in it, without its line break. Nil if there's none.
+    public static func lineWithWords(in text: NSString, from location: Int) -> NSRange? {
+        var found: NSRange?
+        let rest = NSRange(location: location, length: text.length - location)
+        text.enumerateSubstrings(in: rest, options: .byLines) { line, range, _, stop in
             if line?.trimmingCharacters(in: .whitespaces).isEmpty == false {
-                title = range
+                found = range
                 stop.pointee = true
             }
         }
-        return title
+        return found
     }
 }

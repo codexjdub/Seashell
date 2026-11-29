@@ -132,4 +132,14 @@ public final class StashUndoHistory {
         }
         return nil
     }
+
+    /// Takes out `step` itself, newest or not: a pill's Undo takes back what
+    /// the pill says, even after something newer was done elsewhere (another
+    /// shelf, the menu bar icon). False if it's gone (⌘Z took it back, or it
+    /// was one too many to keep).
+    public func take(_ step: Step) -> Bool {
+        guard let index = steps.lastIndex(where: { $0 === step }) else { return false }
+        steps.remove(at: index)
+        return true
+    }
 }

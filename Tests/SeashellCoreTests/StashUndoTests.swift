@@ -209,6 +209,27 @@ struct StashUndoTests {
         #expect(history.popLatest()?.changes == [.added(URL(filePath: "/earlier.txt"))])
     }
 
+    @MainActor @Test func aPillTakesItsOwnStepEvenWithANewerOne() {
+        let history = StashUndoHistory()
+        let trashed = history.begin()
+        trashed.record(.heldForTrash(URL(filePath: "/Stash/Main/keep.txt")))
+        let dropped = history.begin()
+        dropped.record(.added(URL(filePath: "/Stash/Main/note.txt")))
+
+        #expect(history.take(trashed))
+        #expect(!history.take(trashed), "taken once")
+        #expect(history.popLatest() === dropped, "the newer step stays for ⌘Z")
+        #expect(history.popLatest() == nil)
+    }
+
+    @MainActor @Test func aPillCantTakeAStepUndoneAlready() {
+        let history = StashUndoHistory()
+        let step = history.begin()
+        step.record(.added(URL(filePath: "/Stash/Main/note.txt")))
+        #expect(history.popLatest() === step)
+        #expect(!history.take(step))
+    }
+
     @MainActor @Test func keepsOnlyTheLatestSteps() {
         let history = StashUndoHistory()
         for index in 0..<(StashUndoHistory.limit + 5) {

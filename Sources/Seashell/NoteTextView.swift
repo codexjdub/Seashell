@@ -66,9 +66,10 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         MainActor.assumeIsolated { restyle(lines: lines) }
     }
 
-    /// Whole `lines` restyled, and the lines from the top to just past the
-    /// title if the change was there: it may have made another line the title,
-    /// or left the one that was.
+    /// Whole `lines` restyled, and, if the change was at or above the title,
+    /// the lines from the top through the next line with words after both:
+    /// the change may have made another line the title, and the one that was
+    /// is then that next line, however many blank lines come between.
     private func restyle(lines: NSRange) {
         guard let storage = textStorage else { return }
         let text = storage.string as NSString
@@ -76,7 +77,8 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         var range = lines
         let titleEnd = title.map { NSMaxRange(text.lineRange(for: $0)) } ?? text.length
         if lines.location <= titleEnd {
-            let next = titleEnd < text.length ? NSMaxRange(text.lineRange(for: NSRange(location: titleEnd, length: 0))) : text.length
+            let after = max(titleEnd, NSMaxRange(lines))
+            let next = SoftMarkdown.lineWithWords(in: text, from: after).map { NSMaxRange(text.lineRange(for: $0)) } ?? text.length
             range = NSUnionRange(lines, NSRange(location: 0, length: next))
         }
         style(lines: range, title: title)

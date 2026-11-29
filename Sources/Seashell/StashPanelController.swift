@@ -535,15 +535,16 @@ final class StashPanelController: NSViewController {
                 }
             }
             store.reload(around: urls + [destination])
-            showOnPill(.moved(toShelf: destination.lastPathComponent), names: moved)
+            showOnPill(.moved(toShelf: destination.lastPathComponent), names: moved, step: step)
         }
     }
 
-    /// Says what was done to the items called `names`, with Undo (as ⌘Z);
-    /// `gone` is called once the pill goes.
-    private func showOnPill(_ action: UndoPillText.Action, names: [String], gone: (() -> Void)? = nil) {
+    /// Says what was done to the items called `names`, with Undo, which takes
+    /// back `step`; `gone` is called once the pill goes.
+    private func showOnPill(_ action: UndoPillText.Action, names: [String], step: StashUndoHistory.Step,
+                            gone: (() -> Void)? = nil) {
         guard let text = UndoPillText.text(for: action, names: names) else { return }
-        undoPill.show(text, undo: { [weak self] in self?.undo() }, gone: gone)
+        undoPill.show(text, undo: { [weak self] in self?.undo(step) }, gone: gone)
     }
 
     // MARK: Item actions
@@ -594,15 +595,16 @@ final class StashPanelController: NSViewController {
         }
     }
 
-    /// ⌘Z or the pill's Undo: the latest drop, paste, move between shelves,
-    /// Put Back or Move to Trash goes back. The pill goes once it has: going
-    /// first would send what it held back to the Trash.
-    private func undo() {
-        note("Undo")
+    /// ⌘Z: the latest drop, paste, move between shelves, Put Back or Move to
+    /// Trash goes back. The pill's Undo: its `step` goes back, even if
+    /// something newer was done elsewhere since. The pill goes once it has:
+    /// going first would send what it held back to the Trash.
+    private func undo(_ step: StashUndoHistory.Step? = nil) {
+        note(step == nil ? "Undo" : "Undo on the pill")
         undoPill.stay()
         let pill = undoPill.shown
         Task {
-            let undone = await dropper.undoLast()
+            let undone = if let step { await dropper.undo(step) } else { await dropper.undoLast() }
             undoPill.hide(ifStill: pill)
             if undone {
                 store.reload(around: nil)
@@ -622,8 +624,8 @@ final class StashPanelController: NSViewController {
         guard !items.isEmpty else { return }
         note("move to the Trash: \(count(items.count))")
         let urls = items.map(\.url)
-        let names = dropper.moveToTrash(urls)
-        showOnPill(.movedToTrash, names: names) { [weak self] in self?.dropper.finishTrashing(urls) }
+        let trashed = dropper.moveToTrash(urls)
+        showOnPill(.movedToTrash, names: trashed.names, step: trashed.step) { [weak self] in self?.dropper.finishTrashing(urls) }
     }
 
     private func putBack(_ items: [StashItem]) {
@@ -631,7 +633,8 @@ final class StashPanelController: NSViewController {
         note("put back: \(count(items.count))")
         let urls = items.map(\.url)
         Task {
-            showOnPill(.putBack, names: await dropper.putBack(urls))
+            let putBack = await dropper.putBack(urls)
+            showOnPill(.putBack, names: putBack.names, step: putBack.step)
         }
     }
 
