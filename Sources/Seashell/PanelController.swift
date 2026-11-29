@@ -97,11 +97,20 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var changeCountAtPressOutside: Int?
     /// Items dragged out of a shelf, until they leave the panel or are let go.
     private var dragOutWatch: Task<Void, Never>?
-    /// Counts slides: the settle at the end of one is skipped once another
-    /// has started, or the panel has closed.
-    private var slides = 0
+    /// Moves it under the menu bar a frame at a time: following a pull or a
+    /// push, and sliding down and up.
+    private lazy var mover = PanelMover(window: panel)
     /// How far past its place the panel slides before settling back.
     private static let settleDepth: CGFloat = 4
+    /// Springs for taking over from the fingers, at the speed they were going:
+    /// the rest of the way down (passing its place a little, as if settling),
+    /// back under the menu bar, back down into place, and on up to close.
+    private static let springOpen = PanelMover.Springiness(frequency: 17, damping: 0.72)
+    private static let springBack = PanelMover.Springiness(frequency: 26, damping: 1)
+    private static let springHome = PanelMover.Springiness(frequency: 22, damping: 0.9)
+    private static let springClose = PanelMover.Springiness(frequency: 26, damping: 1)
+    /// The opening slide's curve: quick, then easing into place.
+    private static let slideDownCurve = TimingCurve(0.25, 0.8, 0.4, 1)
     /// A pull down or push up at the top edge under way, which the panel follows.
     private enum Peek {
         /// Peeking out from under the menu bar on `display`, toward `home`, its place open.
@@ -132,7 +141,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         updateButtons()
         guard isOpen, let screen = panel.screen else { return }
         stash.closePreview(animated: false)
-        slides += 1  // a slide still settling would go to the old size
+        mover.stop()  // a slide still settling would go to the old size
         let frame = isOut ? outWindowFrame() : windowFrame(on: screen)
         // Taken out, it may have to shrink or move to fit the screen at the
         // new size; that isn't remembered, so it's back as it was at the old size.
@@ -247,6 +256,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         if case .opening(let display, _)? = peek, display == screen.displayID { peeking = true }
         peek = nil
         if slidesDown, !peeking {
+            mover.stop()
             panel.setFrame(PanelGeometry.hiddenFrame(for: frame), display: false)
             panel.alphaValue = 0
         }
@@ -255,14 +265,15 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.makeFirstResponder(stash.grid)
         notes.willShow()
         if slidesDown { stash.willShow() }
-        slides += 1
         if Motion.isReduced {
+            mover.stop()
             panel.setFrame(frame, display: true)
             panel.alphaValue = 1
         } else if slidesDown {
-            slideDown(to: frame)
+            slideDown(to: frame, fromPull: peeking, on: screen)
         } else {
             // Already open on another display: it moves there.
+            mover.stop()
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.18
                 panel.animator().setFrame(frame, display: true)
@@ -330,25 +341,18 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Down from under the menu bar a little past `frame`, then back up into
-    /// it, as if it settled: 0.28 s in all.
-    private func slideDown(to frame: CGRect) {
-        let slide = slides
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.2
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.8, 0.4, 1)
-            panel.animator().setFrame(frame.offsetBy(dx: 0, dy: -Self.settleDepth), display: true)
-            panel.animator().alphaValue = 1
-        }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.slides == slide, self.isOpen, !self.isOut else { return }
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.08
-                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    self.panel.animator().setFrame(frame, display: true)
-                }
-            }
-        })
+    /// Down from under the menu bar into `frame`. Taking over from a pull, it
+    /// springs on at the speed the fingers were going and settles in;
+    /// otherwise it slides a little past and back up, as if it settled: 0.28 s in all.
+    private func slideDown(to frame: CGRect, fromPull: Bool, on screen: NSScreen) {
+        guard !fromPull else {
+            panel.alphaValue = 1
+            mover.spring(toY: frame.minY, Self.springOpen, settle: Self.settleDepth, on: screen)
+            return
+        }
+        mover.slide([PanelMover.Leg(to: frame.minY - Self.settleDepth, duration: 0.2, timing: Self.slideDownCurve),
+                     PanelMover.Leg(to: frame.minY, duration: 0.08, timing: .easeInEaseOut)],
+                    fade: PanelMover.Fade(to: 1, duration: 0.2, timing: Self.slideDownCurve), on: screen)
     }
 
     /// `takesKeyboard`: false when it comes back at launch, while you may be
@@ -360,6 +364,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             Log.info("Panel brought to the front (\(reason))")
             return
         }
+        mover.stop()
         panel.setFrame(outWindowFrame(), display: false)
         panel.alphaValue = 0
         panel.orderFrontRegardless()
@@ -405,28 +410,42 @@ final class PanelController: NSObject, NSWindowDelegate {
     func close(reason: String) {
         // Peeking out from a pull down that turned back into a push up: back under the menu bar.
         guard isOpen else { return endPeek() }
-        peek = nil  // lifted by a push: it goes on up from there
+        // Lifted by a push: it goes on up from there, at the fingers' speed.
+        let lifted = if case .closing? = peek { true } else { false }
+        peek = nil
         isOpen = false
         openDisplay = nil
         stopWatchingClicks()
         stash.willHide()
         notes.willHide()
-        slides += 1
         // Under the menu bar with Reduce Motion on, it goes at once.
         if Motion.isReduced, !isOut {
+            mover.stop()
             panel.alphaValue = 0
             finishClosing()
             Log.info("Panel closed (\(reason))")
             return
         }
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = isOut ? 0.15 : 0.12
-            // A window fades where it is; the panel slides back under the menu bar.
-            if !isOut { panel.animator().setFrame(PanelGeometry.hiddenFrame(for: panel.frame), display: true) }
-            panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated { self?.finishClosing() }
-        })
+        if isOut {
+            // A window fades where it is.
+            mover.stop()
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.15
+                panel.animator().alphaValue = 0
+            }, completionHandler: { [weak self] in
+                MainActor.assumeIsolated { self?.finishClosing() }
+            })
+        } else {
+            // The panel slides back under the menu bar, fading.
+            let hidden = PanelGeometry.hiddenFrame(for: panel.frame).minY
+            let fade = PanelMover.Fade(to: 0, duration: 0.12, timing: .linear)
+            let finish: () -> Void = { [weak self] in self?.finishClosing() }
+            if lifted {
+                mover.spring(toY: hidden, Self.springClose, fade: fade, on: panel.screen, then: finish)
+            } else {
+                mover.slide([PanelMover.Leg(to: hidden, duration: 0.12, timing: .linear)], fade: fade, on: panel.screen, then: finish)
+            }
+        }
         Log.info("Panel closed (\(reason))")
     }
 
@@ -445,14 +464,14 @@ final class PanelController: NSObject, NSWindowDelegate {
             home = place
         } else {
             home = windowFrame(on: screen)
-            slides += 1
+            mover.stop()
             panel.setFrame(PanelGeometry.hiddenFrame(for: home), display: false)
             panel.alphaValue = 1
             panel.orderFrontRegardless()
             peek = .opening(display: screen.displayID, home: home)
         }
         let shown = Self.peekDistance * min(CGFloat(fraction), 1)
-        panel.setFrame(PanelGeometry.hiddenFrame(for: home).offsetBy(dx: 0, dy: -shown), display: true)
+        mover.follow(toY: PanelGeometry.hiddenFrame(for: home).minY - shown, on: screen)
     }
 
     /// A push up at the top edge, part of the way: the open panel lifts
@@ -466,39 +485,28 @@ final class PanelController: NSObject, NSWindowDelegate {
             home = place
         } else {
             guard let screen = panel.screen else { return }
+            // A settle still under way gives way to the push, from where it is.
             home = windowFrame(on: screen)
-            slides += 1  // a settle still running would pull it back down
             peek = .closing(home: home)
         }
-        panel.setFrame(home.offsetBy(dx: 0, dy: Self.peekDistance * min(CGFloat(fraction), 1)), display: true)
+        mover.follow(toY: home.minY + Self.peekDistance * min(CGFloat(fraction), 1), on: panel.screen)
     }
 
     /// Stopped short (the fingers lifted, or turned back): back under the
-    /// menu bar, or back down into place.
+    /// menu bar, or back down into place, springing from the speed it was going.
     func endPeek() {
         guard let ending = peek else { return }
         peek = nil
         switch ending {
         case .opening(_, let home):
             guard !isOpen else { return }
-            NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.18
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().setFrame(PanelGeometry.hiddenFrame(for: home), display: true)
-            }, completionHandler: { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, !self.isOpen, self.peek == nil else { return }
-                    self.panel.orderOut(nil)
-                }
-            })
+            mover.spring(toY: PanelGeometry.hiddenFrame(for: home).minY, Self.springBack, on: panel.screen) { [weak self] in
+                guard let self, !self.isOpen, self.peek == nil else { return }
+                self.panel.orderOut(nil)
+            }
         case .closing(let home):
             guard isOpen else { return }
-            slides += 1
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.2
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().setFrame(home, display: true)
-            }
+            mover.spring(toY: home.minY, Self.springHome, settle: Self.settleDepth, on: panel.screen)
         }
     }
 
@@ -582,6 +590,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         openDisplay = nil
         stopWatchingClicks()
         applyMode()
+        mover.stop()
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.18
             panel.animator().setFrame(windowFrame(around: out), display: true)
@@ -599,6 +608,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         applyMode()
         openDisplay = screen.displayID
         if isOpen { watchForClicksOutside() }
+        mover.stop()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.18
             panel.animator().setFrame(windowFrame(on: screen), display: true)
@@ -729,6 +739,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             }
             resized = PanelGeometry.resized(panelFrame, by: change, scale: UIScale.factor, in: screen.visibleFrame, sideSpace: sideSpace)
         }
+        mover.stop()
         panel.setFrame(windowFrame(around: resized), display: true)
     }
 
