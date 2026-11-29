@@ -466,6 +466,18 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         self.gliding = nil
         gliding.layers.forEach { $0.removeFromSuperlayer() }
         textLayoutManager?.removeRenderingAttribute(.foregroundColor, for: gliding.hidden)
+        redrawLines()
+    }
+
+    /// TextKit 2 draws each paragraph in a view of its own, and taking a
+    /// rendering attribute off doesn't redraw them: without this, lines that
+    /// were hidden stay blank until something else redraws them.
+    private func redrawLines() {
+        func redraw(_ view: NSView) {
+            view.needsDisplay = true
+            view.subviews.forEach(redraw)
+        }
+        subviews.forEach(redraw)
     }
 
     override func didChangeText() {
