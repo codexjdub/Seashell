@@ -73,6 +73,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var scaledConstraints: [(constraint: NSLayoutConstraint, base: CGFloat)] = []
     private let pill = NSVisualEffectView()
     static let pillWidth: CGFloat = 34
+    /// From the panel's edges to the cards, and between them.
+    static let cardInset: CGFloat = 8
     static let pillButtonSize: CGFloat = 26
     /// From the panel's bottom edge to the pill.
     static let cornerInset: CGFloat = 6
@@ -872,7 +874,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             card.translatesAutoresizingMaskIntoConstraints = false
             background.addSubview(card)
         }
-        let inset: CGFloat = 8
+        let inset = Self.cardInset
         NSLayoutConstraint.activate([
             stashCard.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: inset),
             stashCard.topAnchor.constraint(equalTo: background.topAnchor, constant: inset),

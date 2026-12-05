@@ -51,8 +51,18 @@ final class NotesCat: NSView {
 
     /// As wide as this for each point of height.
     static let aspect = CatPen.grid.width / CatPen.grid.height
-    /// As tall as this at Small text, scaled with the text size.
+    /// As tall as this at Small text, scaled with the text size, unless that
+    /// leaves too little room above it (`height(under:)`).
     static let height: CGFloat = 48
+    /// How far its tallest hat (the party hat's pompom) reaches above its
+    /// head, on the drawing's grid.
+    static let hatReach: CGFloat = 14
+
+    /// The tallest it can be with `room` points between its paws and the edge
+    /// above, its hats included.
+    static func height(under room: CGFloat) -> CGFloat {
+        (room * CatPen.grid.height / (CatPen.grid.height + hatReach)).rounded(.down)
+    }
 
     /// Every cat there is (one, in the panel), for Read Aloud, arrivals and drags.
     private static let all = NSHashTable<NotesCat>.weakObjects()

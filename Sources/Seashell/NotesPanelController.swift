@@ -103,6 +103,8 @@ final class NotesPanelController: NSViewController {
         cat.react(reaction)
     }
     private var header: NSStackView?
+    /// From the card's top to the header, and from the header to the list.
+    private static let headerTop: CGFloat = 12, listGap: CGFloat = 8
     private var catSize: [NSLayoutConstraint] = []
     private var catTrailing: NSLayoutConstraint?
 
@@ -188,11 +190,11 @@ final class NotesPanelController: NSViewController {
         self.headerHeight = headerHeight
         self.listWidth = listWidth
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
+            header.topAnchor.constraint(equalTo: root.topAnchor, constant: Self.headerTop),
             headerHeight,
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             header.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -12),
-            listScroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            listScroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Self.listGap),
             listScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
             listScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
             listWidth,
@@ -242,9 +244,14 @@ final class NotesPanelController: NSViewController {
         listWidth?.constant = UIScale.pt(150)
         table.rowHeight = UIScale.pt(38)
         editor.textView.baseFont = UIScale.font(13)
-        // About the shell's size.
-        catSize[0].constant = UIScale.pt(NotesCat.height)
-        catSize[1].constant = UIScale.pt(NotesCat.height) * NotesCat.aspect
+        // About the shell's size, but no taller than leaves room above it for
+        // its tallest hat: the space above the header grows more slowly than
+        // the text. That's from its paws (1 below the list's top) to the
+        // panel's top edge, which is all that cuts it off.
+        let room = PanelController.cardInset + Self.headerTop + UIScale.pt(28) + Self.listGap + 1
+        let catHeight = min(UIScale.pt(NotesCat.height), NotesCat.height(under: room))
+        catSize[0].constant = catHeight
+        catSize[1].constant = catHeight * NotesCat.aspect
         catTrailing?.constant = -UIScale.pt(20)
         updatePlaceholder()
         shownRows = rows.map(\.key)
