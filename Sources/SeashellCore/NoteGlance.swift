@@ -59,7 +59,7 @@ public struct NoteTips: Sendable {
         "- [ ] makes a to-do",
         "⌘↩ ticks a to-do",
         "⌥↑ ⌥↓ move lines",
-        "⇧⌘L turns lines into to-dos",
+        "⇧⌘↩ turns lines into to-dos, and back",
         "Tab nests a list item",
         "Right-click a note to open it in its own window",
     ]

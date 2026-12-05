@@ -10,18 +10,21 @@ import SeashellCore
 ///   you type; left empty it just disappears. An existing note left empty goes to the Trash.
 /// - Rows show live titles: the open note's row follows its first line as you type.
 /// - Follows the folder: another Mac's edits show up when you have none pending.
-/// - Pinned notes stay at the top of the list (right-click → Pin).
+/// - Pinned notes stay at the top of the list (right-click → Pin). Notes stay
+///   where they're dragged to; new ones go on top (NotesLibrary.arranged).
 /// - Right-clicking a note shows its menu without opening it.
 /// - A note can open in its own window (right-click); it's then edited only
 ///   there, and choosing it here brings that window forward.
 /// - To-dos (`- [ ]`): click the box to tick it; done ones show grey and struck
-///   through. Return continues the list, ⇧⌘L makes or unmakes to-dos.
+///   through. Return continues the list, ⇧⌘Return makes or unmakes to-dos.
 /// - Rows peek at the words after the title, and a note with to-dos has a
 ///   ring that fills as they're ticked, a check once they're all done.
-/// - Each note is shown again where it was left (cursor and scroll), for as
-///   long as Seashell runs.
+/// - The panel opens on the note you had open last, after a restart too. Each
+///   note is shown again where it was left (cursor and scroll), for as long
+///   as Seashell runs.
 /// - A new note's row slides in and glows; a note moved to the Trash folds
-///   away; a pinned one moves to the top and its pin drops in.
+///   away; a pinned one moves to the top and its pin drops in; a dragged one
+///   slides into its new place.
 @MainActor
 final class NotesPanelController: NSViewController {
     /// Called when a note dragged out of the list was taken by a drop elsewhere.
@@ -85,12 +88,21 @@ final class NotesPanelController: NSViewController {
     private var rows: [Row] {
         (isDraft ? [.draft] : []) + notes.map(Row.note)
     }
-    /// The note to show again when the panel reopens.
-    private var lastNoteName: String?
+    /// The note to show again when the panel opens, kept on this Mac across
+    /// restarts.
+    private var lastNoteName: String? {
+        get { UserDefaults.standard.string(forKey: Self.lastNoteKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.lastNoteKey) }
+    }
+    private static let lastNoteKey = "lastNote"
     private var isSelectingProgrammatically = false
     /// While a note is dragged out of the list, the list holds still (reloading
     /// it would change the rows under the drag); it catches up when the drag ends.
     private var isDraggingOut = false
+    /// The note being dragged, for a drag within the list to move it.
+    private var draggedNote: Note?
+    /// The drag ended in the list, moving the note: it wasn't dragged out.
+    private var movedInList = false
     private var listIsStale = false
     private let headerTitle = NSTextField(labelWithString: "Notes")
     private var headerHeight: NSLayoutConstraint?
@@ -848,6 +860,7 @@ extension NotesPanelController: NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         guard case .note(let dragged) = rows[row] else { return nil }  // a new note has nothing to drag yet
         isDraggingOut = true
+        draggedNote = dragged
         if dragged.url.lastPathComponent == editor.note?.url.lastPathComponent { editor.saveNow() }
         let text = (try? store.library.read(dragged)) ?? ""
         note("dragging out \(dragged.title)")
@@ -857,27 +870,37 @@ extension NotesPanelController: NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
                    endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         isDraggingOut = false
+        draggedNote = nil
         if listIsStale {
             listIsStale = false
             refresh()
+        }
+        if movedInList {
+            movedInList = false
+            return
         }
         note(operation.isEmpty ? "drag out ended: not taken" : "drag out ended: taken")
         if !operation.isEmpty { onDraggedOut?(screenPoint) }
     }
 
-    // Dropping text onto the list starts a new note with it.
+    // Dragging a note within the list moves it; dropping text from elsewhere
+    // onto the list starts a new note with it.
 
     func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
-        guard info.draggingSource as? NSTableView !== table,
-              info.draggingPasteboard.canReadObject(forClasses: [NSString.self], options: nil)
-        else { return [] }
+        if info.draggingSource as? NSTableView === table {
+            guard let landing = landingRow(near: row) else { return [] }
+            tableView.setDropRow(landing, dropOperation: .above)
+            return .move
+        }
+        guard info.draggingPasteboard.canReadObject(forClasses: [NSString.self], options: nil) else { return [] }
         tableView.setDropRow(-1, dropOperation: .on)  // the whole list
         return .copy
     }
 
     func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
+        if info.draggingSource as? NSTableView === table { return moveDragged(above: row) }
         guard let text = info.draggingPasteboard.string(forType: .string),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         note("text dropped onto the list")
@@ -892,6 +915,35 @@ extension NotesPanelController: NSTableViewDataSource, NSTableViewDelegate {
             Alerts.showError("Couldn’t create a note from the dropped text", error)
             return false
         }
+    }
+
+    /// Where the dragged note can land, above which row: among the notes of
+    /// its own group (pinned or not), the nearest place to `row`.
+    private func landingRow(near row: Int) -> Int? {
+        guard let dragged = draggedNote else { return nil }
+        let first = isDraft ? 1 : 0
+        let pinnedEnd = first + notes.filter(\.isPinned).count
+        let group = dragged.isPinned ? first...pinnedEnd : pinnedEnd...rows.count
+        return min(max(row, group.lowerBound), group.upperBound)
+    }
+
+    /// The dragged note lands above `row`, and the list keeps that order.
+    private func moveDragged(above row: Int) -> Bool {
+        guard let dragged = draggedNote else { return false }
+        let name = dragged.url.lastPathComponent
+        let names = notes.map(\.url.lastPathComponent)
+        let order = NotesLibrary.reordered(names, moving: name, above: row - (isDraft ? 1 : 0))
+        guard order != names else { return false }
+        note("moved \(dragged.title) in the list")
+        movedInList = true
+        pendingMove = Pending(key: .note(name))
+        do {
+            try store.library.saveOrder(order)
+        } catch {
+            Alerts.showError("Couldn’t move “\(dragged.title)”", error)
+        }
+        store.reload()
+        return true
     }
 }
 

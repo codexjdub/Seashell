@@ -96,6 +96,20 @@ final class NotesCat: NSView {
 
     private let art = CALayer()
     private let whole = CatPen.part(pivot: CatPen.point(60, 76))
+    /// Holds the cat, so that in the box it can be cut off below the rim (`rim`).
+    private let inBox = CatPen.layer()
+    /// What shows of the cat in the box: what's above the box's rim, and beside
+    /// the box only what's above the right flap's outer edge. It scales with
+    /// the box, about the same point, so it follows the rim as the box springs
+    /// up and shrinks away.
+    private let rim: CALayer = {
+        let rim = CatPen.part(pivot: CatPen.point(60, 77))
+        let above = CAShapeLayer()
+        above.fillColor = CGColor(gray: 0, alpha: 1)
+        above.path = CatPen { $0.m(-200, -200); $0.l(300, -200); $0.l(300, -140); $0.l(108, 52); $0.l(-200, 52); $0.z() }.path
+        rim.addSublayer(above)
+        return rim
+    }()
     private let tail = CatPen.part(pivot: CatPen.point(96, 52))
     private let body = CatPen.part(pivot: CatPen.point(61.5, 73.5))
     private let pawL = CatPen.part(pivot: CatPen.point(31, 76))
@@ -169,11 +183,13 @@ final class NotesCat: NSView {
     private let yawnMouth = CALayer()
     private var tongue = CAShapeLayer()
 
-    /// The tail upright (as it sits), lying on the ledge behind, and tucked
-    /// round behind the body with its tip by the front paw. Same number of
-    /// points each, so one turns into the next.
+    /// The tail upright (as it sits), lying on the ledge behind, tucked round
+    /// behind the body with its tip by the front paw, and tucked into the new
+    /// note's box, below the rim. Same number of points each, so one turns
+    /// into the next.
     private static let tailUp = CatPen { $0.m(96, 52); $0.c(108, 47, 117, 35, 111, 22); $0.c(109, 18, 105, 18, 104, 21) }.path
     private static let tailDown = CatPen { $0.m(99, 68); $0.c(110, 73, 122, 75.5, 131, 74); $0.c(135, 73.3, 138, 72, 138.5, 69.5) }.path
+    private static let tailInBox = CatPen { $0.m(98, 60); $0.c(104, 62, 106, 66, 102, 70); $0.c(100, 72, 96, 71, 95, 69) }.path
     private static let tailTucked = CatPen { $0.m(99, 68); $0.c(111, 74, 96, 70, 72, 69); $0.c(40, 68, 3, 73, 7, 57.5) }.path
 
     private enum Ink {
@@ -254,7 +270,8 @@ final class NotesCat: NSView {
         art.anchorPoint = .zero
         art.bounds = CGRect(origin: .zero, size: CatPen.grid)
         layer?.addSublayer(art)
-        art.addSublayer(whole)
+        inBox.addSublayer(whole)
+        art.addSublayer(inBox)
         draw()
         Self.all.add(self)
         resetProps()
@@ -939,7 +956,7 @@ final class NotesCat: NSView {
         updateLoops()
         resetProps()
         updatePose(animated: false)
-        for part in [whole, body, pawL, pawR, head, earL, earR, tail, pencil, box, groomPaw] + dayParts { part.removeAllAnimations() }
+        for part in [whole, body, pawL, pawR, head, earL, earR, tail, pencil, box, rim, groomPaw] + dayParts { part.removeAllAnimations() }
         tailShapes.forEach { $0.removeAllAnimations() }
         fx.sublayers?.forEach { $0.removeFromSuperlayer() }
     }
@@ -952,6 +969,8 @@ final class NotesCat: NSView {
         CATransaction.setDisableActions(true)
         box.opacity = 0
         box.transform = CATransform3DMakeScale(1, 0.3, 1)
+        inBox.mask = nil
+        rim.transform = CATransform3DMakeScale(1, 0.3, 1)
         pencil.opacity = 0
         pencil.transform = CATransform3DIdentity
         groomPaw.opacity = 0
@@ -1520,16 +1539,25 @@ final class NotesCat: NSView {
         }
     }
 
-    /// A new note: it hops into a note-shaped box for a moment, pleased.
+    /// A new note: it hops into a note-shaped box for a moment, pleased. What's
+    /// below the rim is inside the box, out of sight, its tail tucked in too.
     private func hopIntoBox() {
         run("box") { cat in
             cat.doing.insert(.boxed)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            cat.rim.transform = cat.box.transform
+            cat.inBox.mask = cat.rim
+            CATransaction.commit()
+            cat.moveTail(through: [Self.tailInBox], duration: 0.3)
+            cat.setTailProps(up: false)
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.3)
             CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.3, 1.4, 0.5, 1))
             CATransaction.setDisableActions(Self.reduceMotion)
             cat.box.opacity = 1
             cat.box.transform = CATransform3DIdentity
+            cat.rim.transform = CATransform3DIdentity
             cat.boxPaws(hidden: true)
             CATransaction.commit()
             cat.updatePose(animated: true, duration: 0.3)
@@ -1540,12 +1568,21 @@ final class NotesCat: NSView {
             guard await cat.pause(1.9) else { return }
             cat.doing.remove(.boxed)
             cat.updatePose(animated: true, duration: 0.3)
+            cat.moveTail(through: [Self.tailUp], duration: 0.3)
+            cat.setTailProps(up: true)
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.25)
             CATransaction.setDisableActions(Self.reduceMotion)
             cat.box.opacity = 0
             cat.box.transform = CATransform3DMakeScale(1, 0.3, 1)
+            // The cut-off sweeps down past its paws as it climbs out.
+            cat.rim.transform = CATransform3DMakeTranslation(0, -30, 0)
             cat.boxPaws(hidden: false)
+            CATransaction.commit()
+            guard await cat.pause(0.3) else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            cat.inBox.mask = nil
             CATransaction.commit()
         }
     }

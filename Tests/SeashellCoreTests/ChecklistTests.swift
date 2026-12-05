@@ -94,7 +94,7 @@ struct ChecklistTests {
         #expect(MarkdownList.newline(in: "- [ ] milk", selection: NSRange(location: 6, length: 4)) == nil)
     }
 
-    // MARK: ⇧⌘L
+    // MARK: ⇧⌘Return
 
     @Test func makesTheCursorsLineAToDo() {
         let text = "Groceries\nmilk"

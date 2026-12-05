@@ -189,7 +189,7 @@ struct NotesLibraryTests {
         #expect(library.note(at: old)?.isPinned == true)
 
         try library.setPinned(try #require(library.note(at: old)), false)
-        #expect(library.notes().map(\.title) == ["Middle", "New", "Old"])
+        #expect(library.notes().map(\.title) == ["Middle", "Old", "New"], "unpinned: on top of the rest")
     }
 
     @Test func pinFollowsARenameAndLeavesWithTheTrash() throws {
@@ -262,6 +262,80 @@ struct NotesLibraryTests {
         try await Task.sleep(for: .milliseconds(900))
         #expect(NotesManifest.read(in: notesFolder).pinned == ["Groceries.md"])
         withExtendedLifetime(store) {}
+    }
+
+    // MARK: Order
+
+    @Test func newNotesGoOnTopAndEditingDoesNotMoveThem() throws {
+        let first = try library.create(text: "First")
+        _ = try library.create(text: "Second")
+        #expect(library.notes().map(\.title) == ["Second", "First"])
+        _ = try library.save("First\nmore", to: try #require(library.note(at: first.url)))
+        #expect(library.notes().map(\.title) == ["Second", "First"], "editing doesn't move it")
+    }
+
+    @Test func theSavedOrderIsFollowed() throws {
+        for name in ["A", "B", "C"] { _ = try library.create(text: name) }
+        try library.saveOrder(["B.md", "C.md", "A.md"])
+        #expect(library.notes().map(\.title) == ["B", "C", "A"])
+    }
+
+    @Test func notesMissingFromTheOrderComeFirstNewestFirst() throws {
+        _ = try library.create(text: "Kept")
+        let older = try folder.file("Notes/Older.md")
+        let newer = try folder.file("Notes/Newer.md")  // added in Finder or on another Mac
+        for (url, age) in [(older, -3600.0), (newer, -60.0)] {
+            try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSinceNow: age)], ofItemAtPath: url.path(percentEncoded: false))
+        }
+        #expect(library.notes().map(\.title) == ["Newer", "Older", "Kept"])
+    }
+
+    @Test func pinnedNotesKeepTheirOwnOrderAtTheTop() throws {
+        for name in ["A", "B", "C", "D"] { _ = try library.create(text: name) }
+        try library.saveOrder(["A.md", "B.md", "C.md", "D.md"])
+        func pin(_ title: String, _ pinned: Bool) throws {
+            try library.setPinned(try #require(library.notes().first { $0.title == title }), pinned)
+        }
+        try pin("C", true)
+        #expect(library.notes().map(\.title) == ["C", "A", "B", "D"])
+        try pin("A", true)
+        #expect(library.notes().map(\.title) == ["A", "C", "B", "D"], "pinned: on top of the pinned")
+        try pin("C", false)
+        #expect(library.notes().map(\.title) == ["A", "C", "B", "D"], "unpinned: on top of the rest")
+    }
+
+    @Test func aRenamedNoteKeepsItsPlaceAndATrashedOneLeavesTheOrder() throws {
+        for name in ["A", "B", "C"] { _ = try library.create(text: name) }
+        let renamed = try library.renameToFirstLine(try #require(library.notes().first { $0.title == "B" }), text: "Bee")
+        #expect(library.notes().map(\.title) == ["C", "Bee", "A"])
+        try library.delete(renamed)
+        #expect(NotesManifest.read(in: notesFolder).order == ["C.md", "A.md"])
+    }
+
+    @Test func reorderedPutsTheNoteAboveTheDropRow() {
+        let names = ["A", "B", "C", "D"]
+        #expect(NotesLibrary.reordered(names, moving: "A", above: 3) == ["B", "C", "A", "D"])
+        #expect(NotesLibrary.reordered(names, moving: "D", above: 1) == ["A", "D", "B", "C"])
+        #expect(NotesLibrary.reordered(names, moving: "B", above: 4) == ["A", "C", "D", "B"])
+        #expect(NotesLibrary.reordered(names, moving: "B", above: 2) == names, "just below itself: it stays")
+    }
+
+    @Test func anUnreadableManifestDoesNotStopANewNote() throws {
+        let manifest = try folder.file("Notes/\(NotesManifest.fileName)", "{ not json")
+        #expect(try library.create(text: "Groceries").title == "Groceries")
+        #expect(try text(manifest) == "{ not json")
+    }
+
+    @MainActor @Test func notesFromBeforeKeepTheOrderTheyHad() throws {
+        let old = try folder.file("Notes/Old.md")
+        let new = try folder.file("Notes/New.md")
+        try setModified(old, Date(timeIntervalSinceNow: -3600))
+        try setModified(new, Date(timeIntervalSinceNow: -60))
+        let store = NotesStore(library: library)
+        #expect(NotesManifest.read(in: notesFolder).order == ["New.md", "Old.md"])
+        try setModified(old, Date())  // edited since
+        store.reload()
+        #expect(store.notes.map(\.title) == ["New", "Old"])
     }
 
     // MARK: Long names

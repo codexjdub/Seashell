@@ -68,8 +68,9 @@ Seashell never deletes anything permanently: removed items go to the Trash.
 
 ## Notes
 
+- **Arrange your notes.** Drag a note up or down the list to move it; it stays where you put it. New notes go on top.
 - **Pin a note** to the top of the list: right-click it and choose Pin.
-- **To-dos.** Start a line with `- [ ]` and click the box to tick it. Return starts the next to-do, and Return on an empty one ends the list. ⇧⌘L turns lines into to-dos and back. The file stays plain Markdown (`- [x]` when done).
+- **To-dos.** Start a line with `- [ ]` and click the box to tick it. Return starts the next to-do, and Return on an empty one ends the list. ⇧⌘Return turns lines into to-dos and back. The file stays plain Markdown (`- [x]` when done).
 - **Lists.** Return after `- item` or `1. item` starts the next one. Tab and ⇧Tab move list lines in and out.
 - **A note in its own window.** Right-click a note and choose Open in Its Own Window: it floats above other windows, like a sticky note, until you close it. Click its pin to make it an ordinary window: other windows can cover it, and it stays on one desktop instead of showing on all of them. Clicking it, or choosing the note in the panel, brings it back to the front, on the desktop you're on.
 - **More on right-click:** Open With another app, Show in Finder, Copy, Duplicate.

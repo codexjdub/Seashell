@@ -3,7 +3,7 @@ import Foundation
 /// To-dos in notes, written as Markdown task lines: `- [ ] milk` to do,
 /// `- [x] eggs` done (`*`, `+` or a number like `1.` or `1)` work too,
 /// indented or not). The note stays plain text; this finds them and works out
-/// the edits for ticking, ⌘Return and ⇧⌘L. (Return on a to-do is
+/// the edits for ticking, ⌘Return and ⇧⌘Return. (Return on a to-do is
 /// MarkdownList's, as for any list item.) Ranges count UTF-16 units, as
 /// NSString and NSTextView do.
 public enum Checklist {
@@ -87,7 +87,7 @@ public enum Checklist {
                           ticks: true, ticking: open)
     }
 
-    /// ⇧⌘L: the line holding the cursor, or every selected line, becomes a
+    /// ⇧⌘Return: the line holding the cursor, or every selected line, becomes a
     /// to-do; if they all are already, they go back to plain lines. A plain
     /// bulleted or numbered line keeps its bullet or number.
     public static func toggleLines(in text: String, selection: NSRange) -> NoteEdit {

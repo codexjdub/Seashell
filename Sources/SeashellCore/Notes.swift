@@ -58,32 +58,68 @@ public struct NotesLibrary: Sendable {
         self.trash = trash
     }
 
-    /// Markdown files: pinned ones first, then most recently edited first.
+    /// Markdown files: pinned ones first, then the rest, each in the order
+    /// they've been arranged in (see `arranged`).
     public func notes() -> [Note] {
         contents().notes
     }
 
-    /// The notes (see `notes()`), and the pinned names whose note is gone (deleted
-    /// or renamed in Finder, say), from one look at the folder and its manifest.
-    public func contents() -> (notes: [Note], vanishedPins: Set<String>) {
+    /// The notes (see `notes()`), the pinned names whose note is gone (deleted
+    /// or renamed in Finder, say), and whether an order has been saved yet,
+    /// from one look at the folder and its manifest.
+    public func contents() -> (notes: [Note], vanishedPins: Set<String>, isArranged: Bool) {
         // Fresh URLs, so the dates they bring along are current.
-        let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey],
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .creationDateKey]
+        let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys),
                                                                   options: [.skipsHiddenFiles])) ?? []
-        let pinned = NotesManifest.read(in: folder).pinned
-        let pins = Set(pinned)
-        let notes = urls
+        let manifest = NotesManifest.read(in: folder)
+        let pins = Set(manifest.pinned)
+        let found = urls
             .filter { $0.pathExtension.lowercased() == "md" }
-            .compactMap { url in
-                (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate).map {
-                    Note(url: url, modified: $0, isPinned: pins.contains(url.lastPathComponent))
-                }
+            .compactMap { url -> (note: Note, created: Date)? in
+                guard let values = try? url.resourceValues(forKeys: keys), let modified = values.contentModificationDate else { return nil }
+                return (Note(url: url, modified: modified, isPinned: pins.contains(url.lastPathComponent)), values.creationDate ?? modified)
             }
-            .sorted { ($0.isPinned ? 1 : 0, $0.modified) > ($1.isPinned ? 1 : 0, $1.modified) }
         let listed = Set(urls.map(\.lastPathComponent))
-        let vanished = pinned.filter { name in
+        let vanished = manifest.pinned.filter { name in
             !listed.contains(name) && !FileManager.default.fileExists(atPath: folder.appending(path: name).path(percentEncoded: false))
         }
-        return (notes, Set(vanished))
+        return (Self.arranged(found, order: manifest.order), Set(vanished), manifest.order != nil)
+    }
+
+    /// Pinned notes first, then the rest. Within each, notes missing from
+    /// `order` (new from Finder or another Mac) come first, newest first, then
+    /// the rest as `order` has them. With no order saved yet, most recently
+    /// edited first, as before notes could be arranged.
+    static func arranged(_ found: [(note: Note, created: Date)], order: [String]?) -> [Note] {
+        var rank: [String: Int] = [:]
+        for (index, name) in (order ?? []).enumerated() where rank[name] == nil { rank[name] = index }
+        return found.sorted { a, b in
+            if a.note.isPinned != b.note.isPinned { return a.note.isPinned }
+            guard order != nil else { return a.note.modified > b.note.modified }
+            switch (rank[a.note.url.lastPathComponent], rank[b.note.url.lastPathComponent]) {
+            case let (first?, second?): return first < second
+            case (nil, .some): return true
+            case (.some, nil): return false
+            case (nil, nil): return a.created > b.created
+            }
+        }.map(\.note)
+    }
+
+    /// The list's order after dragging `name` to just above `row` (`names.count`
+    /// for the bottom), where the drop line shows it.
+    public static func reordered(_ names: [String], moving name: String, above row: Int) -> [String] {
+        guard let from = names.firstIndex(of: name) else { return names }
+        var result = names
+        result.remove(at: from)
+        result.insert(name, at: min(from < row ? row - 1 : row, result.count))
+        return result
+    }
+
+    /// Saves the list's order: every note's file name, top first, as the list
+    /// shows them.
+    public func saveOrder(_ names: [String]) throws {
+        try NotesManifest.update(in: folder) { $0.order = names }
     }
 
     public func note(at url: URL) -> Note? {
@@ -93,6 +129,7 @@ public struct NotesLibrary: Sendable {
     }
 
     /// Pins a note to the top of the list, or unpins it.
+    /// Pins or unpins a note; either way it goes to the top of its group.
     public func setPinned(_ note: Note, _ pinned: Bool) throws {
         let name = note.url.lastPathComponent
         try NotesManifest.update(in: folder) { manifest in
@@ -100,6 +137,7 @@ public struct NotesLibrary: Sendable {
             if pinned { manifest.pinned.append(name) }
         }
         Log.info("\(pinned ? "Pinned" : "Unpinned") note \(note.title)")
+        placeFirst(note.url)
     }
 
     /// Drops those pins.
@@ -118,6 +156,7 @@ public struct NotesLibrary: Sendable {
         try write(text, to: url)
         let note = try existing(url)
         Log.info("Created note \(note.title)")
+        placeFirst(url)
         return note
     }
 
@@ -128,6 +167,7 @@ public struct NotesLibrary: Sendable {
             let url = FileNaming.uniqueDestination(for: "\(note.title) (edited here).md", in: folder, isDirectory: false)
             try write(text, to: url)
             Log.info("Note \(note.title) changed elsewhere; saved this version as \(url.lastPathComponent)")
+            placeFirst(url)
             return .savedAsCopy(try existing(url))
         }
         try write(text, to: note.url)
@@ -159,9 +199,13 @@ public struct NotesLibrary: Sendable {
             : FileNaming.uniqueDestination(for: name, in: folder, isDirectory: false)
         try Coordinated.move(note.url, to: destination)
         Log.info("Renamed note \(note.title) → \(destination.deletingPathExtension().lastPathComponent)")
-        if NotesManifest.read(in: folder).pinned.contains(current) {
+        // Still pinned, if it was, and in the same place.
+        let renamed = destination.lastPathComponent
+        let manifest = NotesManifest.read(in: folder)
+        if manifest.pinned.contains(current) || manifest.order?.contains(current) == true {
             try NotesManifest.update(in: folder) { manifest in
-                manifest.pinned = manifest.pinned.map { $0 == current ? destination.lastPathComponent : $0 }
+                manifest.pinned = manifest.pinned.map { $0 == current ? renamed : $0 }
+                manifest.order = manifest.order?.filter { $0 != renamed }.map { $0 == current ? renamed : $0 }
             }
         }
         return try existing(destination)
@@ -172,8 +216,25 @@ public struct NotesLibrary: Sendable {
         try Coordinated.write(note.url, options: .forDeleting) { try trash($0) }
         Log.info("Moved note \(note.title) to the Trash")
         let name = note.url.lastPathComponent
-        if NotesManifest.read(in: folder).pinned.contains(name) {
-            try NotesManifest.update(in: folder) { $0.pinned.removeAll { $0 == name } }
+        let manifest = NotesManifest.read(in: folder)
+        if manifest.pinned.contains(name) || manifest.order?.contains(name) == true {
+            try NotesManifest.update(in: folder) { manifest in
+                manifest.pinned.removeAll { $0 == name }
+                manifest.order?.removeAll { $0 == name }
+            }
+        }
+    }
+
+    /// Puts the note at the top of its group (pinned or not), saving the list
+    /// as it shows now with this note first, so notes not yet in the saved
+    /// order keep their places too. A note is still made, pinned or saved if
+    /// this can't be written: it's only where it shows.
+    private func placeFirst(_ url: URL) {
+        let name = url.lastPathComponent
+        do {
+            try saveOrder([name] + contents().notes.map(\.url.lastPathComponent).filter { $0 != name })
+        } catch {
+            Log.error("Couldn’t put \(name) first in Notes’ \(NotesManifest.fileName): \(error.localizedDescription)")
         }
     }
 

@@ -11,9 +11,9 @@ import SeashellCore
 ///   Over a box, the pointer is a hand and the box lights up faintly.
 /// - Return continues a list (bullets, numbers, to-dos); on an empty item it
 ///   moves out a level or ends the list.
-/// - Tab and ⇧Tab move list lines in and out; ⇧⌘L makes or unmakes to-dos.
+/// - Tab and ⇧Tab move list lines in and out; ⇧⌘Return makes or unmakes to-dos.
 /// - ⌘Return (Toggle Task, as in Obsidian) ticks the to-do, or gives the line
-///   a box; it and ⇧⌘L are in the right-click menu's Format submenu too.
+///   a box; it and ⇧⌘Return are in the right-click menu's Format submenu too.
 /// - ⌥↑ and ⌥↓ move the line, or the selected lines, up and down (instead
 ///   of jumping to a paragraph's start or end); numbered items keep counting,
 ///   and the lines glide into place.
@@ -538,7 +538,7 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         setSelectedRange(NSRange(location: location, length: min(range.length, length - location)))
     }
 
-    /// ⇧⌘L: the line, or the selected lines, become to-dos, or plain lines again.
+    /// ⇧⌘Return: the line, or the selected lines, become to-dos, or plain lines again.
     @objc func toggleChecklist(_ sender: Any?) {
         apply(Checklist.toggleLines(in: string, selection: selectedRange()))
     }
@@ -548,7 +548,7 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
     private static let formatPart = NSUserInterfaceItemIdentifier("Seashell.Format")
 
     /// The text view's own menu, with a Format submenu after Paste: Toggle
-    /// Task ⌘↩ and To-do List ⇧⌘L. A menu bar app has no Format menu of its
+    /// Task ⌘↩ and To-do List ⇧⌘↩. A menu bar app has no Format menu of its
     /// own, so this is where they're shown.
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let menu = super.menu(for: event) else { return nil }
@@ -556,7 +556,7 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         for item in menu.items where item.identifier == Self.formatPart { menu.removeItem(item) }
         let task = NSMenuItem(title: "Toggle Task", action: #selector(toggleTask(_:)), keyEquivalent: "\r")
         task.keyEquivalentModifierMask = .command
-        let list = NSMenuItem(title: "To-do List", action: #selector(toggleChecklist(_:)), keyEquivalent: "l")
+        let list = NSMenuItem(title: "To-do List", action: #selector(toggleChecklist(_:)), keyEquivalent: "\r")
         list.keyEquivalentModifierMask = [.command, .shift]
         let format = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
         format.submenu = NSMenu(title: "Format")
@@ -584,7 +584,7 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
 
 /// Edit shortcuts for Seashell's own windows. A menu bar app has no Edit menu,
 /// which is where text views normally get ⌘X ⌘C ⌘V ⌘A ⌘Z ⇧⌘Z from, so they're
-/// sent by hand to whatever has focus; plus ⌘Return and ⇧⌘L for to-dos and ⌘+ / ⌘− / ⌘0
+/// sent by hand to whatever has focus; plus ⌘Return and ⇧⌘Return for to-dos and ⌘+ / ⌘− / ⌘0
 /// for the text size.
 @MainActor
 enum EditShortcuts {
@@ -614,8 +614,8 @@ enum EditShortcuts {
         case (.command, "a"): #selector(NSText.selectAll(_:))
         case (.command, "z"): Selector(("undo:"))
         case ([.command, .shift], "z"): Selector(("redo:"))
-        case ([.command, .shift], "l"): #selector(NoteTextView.toggleChecklist(_:))
         case (.command, "\r"), (.command, "\u{3}"): #selector(NoteTextView.toggleTask(_:))  // Return, or Enter on a number pad
+        case ([.command, .shift], "\r"), ([.command, .shift], "\u{3}"): #selector(NoteTextView.toggleChecklist(_:))
         default: nil
         }
         guard let action else { return false }

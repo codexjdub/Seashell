@@ -11,6 +11,8 @@ public final class NotesStore {
     @ObservationIgnored private var watcher: FolderWatcher?
     /// Pins whose notes have gone.
     @ObservationIgnored private let vanishedPins: VanishedEntries
+    /// The first order is saved once a launch at most (see `saveFirstOrder`).
+    @ObservationIgnored private var triedFirstOrder = false
 
     /// `pruneGrace`: how long a pinned note must stay gone before its pin is
     /// forgotten (see VanishedEntries).
@@ -22,13 +24,28 @@ public final class NotesStore {
 
     /// Re-reads the folder; only a real difference is published.
     public func reload() {
-        let (newNotes, vanished) = library.contents()
-        if newNotes != notes { notes = newNotes }
-        forgetVanishedPins(vanished)
+        let contents = library.contents()
+        if contents.notes != notes { notes = contents.notes }
+        forgetVanishedPins(contents.vanishedPins)
+        if !contents.isArranged { saveFirstOrder(contents.notes) }
     }
 
     public func startWatching() {
         watcher = FolderWatcher(folder: library.folder) { [weak self] _ in self?.reload() }
+    }
+
+    /// Notes from before they could be arranged have no saved order: the list
+    /// as it shows now (most recently edited first) becomes it, so nothing
+    /// moves, and from then on editing a note doesn't move it to the top.
+    private func saveFirstOrder(_ notes: [Note]) {
+        guard !notes.isEmpty, !triedFirstOrder else { return }
+        triedFirstOrder = true
+        do {
+            try library.saveOrder(notes.map(\.url.lastPathComponent))
+            Log.info("Saved the order of \(notes.count) note(s), as they were listed")
+        } catch {
+            Log.error("Couldn’t save the notes’ order in \(NotesManifest.fileName): \(error.localizedDescription)")
+        }
     }
 
     /// A pin whose note has stayed gone (deleted or renamed in Finder, say) is
