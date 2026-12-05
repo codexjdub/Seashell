@@ -43,17 +43,114 @@ public struct ArrivalBurst: Sendable {
     }
 }
 
-/// What the cat wears, by the Mac's date.
-public enum CatHat: Sendable, Equatable {
-    case santa
-    case pumpkin
+/// What the cat has on, by the Mac's date and time: something for the month,
+/// something for a special day, and a nightcap late at night.
+public struct CatLook: Sendable, Equatable {
+    /// All month long.
+    public enum Month: Sendable, Equatable {
+        /// A Santa hat, through December.
+        case santa
+        /// A small pumpkin beside its paws, through October, except on
+        /// Halloween, when a jack-o'-lantern takes its place.
+        case pumpkin
+    }
 
-    public static func on(_ date: Date, calendar: Calendar = .current) -> CatHat? {
-        switch calendar.component(.month, from: date) {
+    /// A day with something of its own.
+    public enum Day: Sendable, Equatable, CaseIterable {
+        /// January 1: a party blower.
+        case newYear
+        /// The first day of the Chinese calendar's year: a red envelope and a lantern.
+        case lunarNewYear
+        /// February 14: a heart balloon.
+        case valentine
+        /// February 29: a frog.
+        case leapDay
+        /// March 20: a butterfly.
+        case spring
+        /// April 1: a disguise.
+        case aprilFools
+        /// August 8, Cat Day: a crown and a fish.
+        case catDay
+        /// September 5, an anniversary: roses.
+        case anniversary
+        /// October 31: a jack-o'-lantern.
+        case halloween
+        /// November 1, a birthday: a party hat and a cake.
+        case birthday
+        /// December 24 and 25: a present.
+        case christmas
+        /// December 31: a sparkler.
+        case newYearsEve
+        /// Friday the 13th: a black cat, unless another day is on.
+        case friday13
+    }
+
+    public var month: Month?
+    public var day: Day?
+    /// Midnight to five in the morning.
+    public var isLateNight: Bool
+
+    public init(month: Month? = nil, day: Day? = nil, isLateNight: Bool = false) {
+        self.month = month
+        self.day = day
+        self.isLateNight = isLateNight
+    }
+
+    /// Late at night, unless the day already gives it a hat (Santa's, a party
+    /// hat, a crown).
+    public var wearsNightcap: Bool {
+        isLateNight && month != .santa && day != .birthday && day != .catDay
+    }
+
+    /// The days that celebrate each time the panel opens.
+    public var celebrates: Bool { day == .birthday || day == .lunarNewYear }
+
+    public static let lateNightEndsAt = 5
+
+    public static func on(_ date: Date, in timeZone: TimeZone = .current) -> CatLook {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let parts = calendar.dateComponents([.month, .day, .hour, .weekday], from: date)
+        let (month, day) = (parts.month ?? 0, parts.day ?? 0)
+        var look = CatLook(isLateNight: (parts.hour ?? 12) < lateNightEndsAt)
+        look.month = switch month {
         case 12: .santa
-        case 10: .pumpkin
+        case 10 where day != 31: .pumpkin
         default: nil
         }
+        look.day = switch (month, day) {
+        case _ where isLunarNewYear(date, in: timeZone): .lunarNewYear
+        case (1, 1): .newYear
+        case (2, 14): .valentine
+        case (2, 29): .leapDay
+        case (3, 20): .spring
+        case (4, 1): .aprilFools
+        case (8, 8): .catDay
+        case (9, 5): .anniversary
+        case (10, 31): .halloween
+        case (11, 1): .birthday
+        case (12, 24), (12, 25): .christmas
+        case (12, 31): .newYearsEve
+        case (_, 13) where parts.weekday == 6: .friday13
+        default: nil
+        }
+        return look
+    }
+
+    /// When late night next ends (five in the morning), if it's late at night now.
+    public static func lateNightEnds(after date: Date, in timeZone: TimeZone = .current) -> Date? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        guard calendar.component(.hour, from: date) < lateNightEndsAt else { return nil }
+        return calendar.date(bySettingHour: lateNightEndsAt, minute: 0, second: 0, of: date)
+    }
+
+    /// The day the Chinese calendar's year starts on.
+    private static func isLunarNewYear(_ date: Date, in timeZone: TimeZone) -> Bool {
+        var chinese = Calendar(identifier: .chinese)
+        chinese.timeZone = timeZone
+        guard let start = chinese.dateInterval(of: .year, for: date)?.start else { return false }
+        return chinese.isDate(start, inSameDayAs: date)
     }
 }
 

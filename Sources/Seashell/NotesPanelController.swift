@@ -243,8 +243,8 @@ final class NotesPanelController: NSViewController {
         table.rowHeight = UIScale.pt(38)
         editor.textView.baseFont = UIScale.font(13)
         // About the shell's size.
-        catSize[0].constant = UIScale.pt(Seal.size)
-        catSize[1].constant = UIScale.pt(Seal.size) * NotesCat.aspect
+        catSize[0].constant = UIScale.pt(NotesCat.height)
+        catSize[1].constant = UIScale.pt(NotesCat.height) * NotesCat.aspect
         catTrailing?.constant = -UIScale.pt(20)
         updatePlaceholder()
         shownRows = rows.map(\.key)

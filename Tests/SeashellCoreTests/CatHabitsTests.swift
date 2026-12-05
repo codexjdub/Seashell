@@ -67,31 +67,103 @@ struct ArrivalBurstTests {
     }
 }
 
-struct CatHatTests {
-    private let calendar: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        return calendar
-    }()
+struct CatLookTests {
+    private let utc = TimeZone(identifier: "UTC")!
 
-    private func date(_ month: Int, _ day: Int) -> Date {
-        calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: 12))!
+    private func date(_ month: Int, _ day: Int, in year: Int = 2026, hour: Int = 12) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+        return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
+    }
+
+    private func look(_ month: Int, _ day: Int, in year: Int = 2026, hour: Int = 12) -> CatLook {
+        CatLook.on(date(month, day, in: year, hour: hour), in: utc)
     }
 
     @Test func santaThroughDecember() {
-        #expect(CatHat.on(date(12, 1), calendar: calendar) == .santa)
-        #expect(CatHat.on(date(12, 31), calendar: calendar) == .santa)
+        #expect(look(12, 1).month == .santa)
+        #expect(look(12, 31).month == .santa)
     }
 
-    @Test func pumpkinThroughOctober() {
-        #expect(CatHat.on(date(10, 1), calendar: calendar) == .pumpkin)
-        #expect(CatHat.on(date(10, 31), calendar: calendar) == .pumpkin)
+    @Test func pumpkinThroughOctoberUntilHalloween() {
+        #expect(look(10, 1).month == .pumpkin)
+        #expect(look(10, 30).month == .pumpkin)
+        #expect(look(10, 31).month == nil)
+        #expect(look(10, 31).day == .halloween)
     }
 
-    @Test func nothingTheRestOfTheYear() {
+    @Test func nothingForTheMonthTheRestOfTheYear() {
         for month in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11] {
-            #expect(CatHat.on(date(month, 15), calendar: calendar) == nil)
+            #expect(look(month, 15).month == nil)
         }
+    }
+
+    @Test func specialDays() {
+        let days: [(Int, Int, Int, CatLook.Day)] = [
+            (2026, 1, 1, .newYear), (2026, 2, 14, .valentine), (2028, 2, 29, .leapDay), (2026, 3, 20, .spring),
+            (2026, 4, 1, .aprilFools), (2026, 8, 8, .catDay), (2026, 9, 5, .anniversary), (2026, 10, 31, .halloween),
+            (2026, 11, 1, .birthday), (2026, 12, 24, .christmas), (2026, 12, 25, .christmas), (2026, 12, 31, .newYearsEve),
+        ]
+        for (year, month, day, expected) in days {
+            #expect(look(month, day, in: year).day == expected)
+        }
+    }
+
+    @Test func anOrdinaryDayIsNothingSpecial() {
+        #expect(look(6, 15) == CatLook())
+        #expect(look(12, 26).day == nil)
+    }
+
+    @Test func christmasAndNewYearsEveKeepTheSantaHat() {
+        #expect(look(12, 25) == CatLook(month: .santa, day: .christmas))
+        #expect(look(12, 31) == CatLook(month: .santa, day: .newYearsEve))
+    }
+
+    @Test func lunarNewYearFromTheChineseCalendar() {
+        #expect(look(2, 17, in: 2026).day == .lunarNewYear)
+        #expect(look(2, 6, in: 2027).day == .lunarNewYear)
+        #expect(look(1, 26, in: 2028).day == .lunarNewYear)
+        #expect(look(2, 7, in: 2027).day == nil)
+        #expect(look(2, 5, in: 2027).day == nil)
+    }
+
+    @Test func lunarNewYearWinsOnValentinesDay() {
+        #expect(look(2, 14, in: 2048).day == .lunarNewYear)
+    }
+
+    @Test func fridayThe13th() {
+        #expect(look(2, 13, in: 2026).day == .friday13)
+        #expect(look(11, 13, in: 2026).day == .friday13)
+        // A Tuesday.
+        #expect(look(1, 13, in: 2026).day == nil)
+    }
+
+    @Test func lateAtNightFromMidnightToFive() {
+        #expect(look(6, 15, hour: 0).isLateNight)
+        #expect(look(6, 15, hour: 4).isLateNight)
+        #expect(!look(6, 15, hour: 5).isLateNight)
+        #expect(!look(6, 15, hour: 23).isLateNight)
+    }
+
+    @Test func nightcapUnlessTheDayGivesAHat() {
+        #expect(look(6, 15, hour: 1).wearsNightcap)
+        #expect(look(2, 14, hour: 1).wearsNightcap)
+        #expect(!look(12, 10, hour: 1).wearsNightcap)
+        #expect(!look(11, 1, hour: 1).wearsNightcap)
+        #expect(!look(8, 8, hour: 1).wearsNightcap)
+        #expect(!look(6, 15, hour: 12).wearsNightcap)
+    }
+
+    @Test func birthdayAndLunarNewYearCelebrate() {
+        #expect(look(11, 1).celebrates)
+        #expect(look(2, 17, in: 2026).celebrates)
+        #expect(!look(1, 1).celebrates)
+        #expect(!look(6, 15).celebrates)
+    }
+
+    @Test func lateNightEndsAtFive() {
+        #expect(CatLook.lateNightEnds(after: date(6, 15, hour: 2), in: utc) == date(6, 15, hour: 5))
+        #expect(CatLook.lateNightEnds(after: date(6, 15, hour: 9), in: utc) == nil)
     }
 }
 
