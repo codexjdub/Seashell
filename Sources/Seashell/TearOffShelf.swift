@@ -769,13 +769,18 @@ final class TearOffWindow: NSPanel {
         let start = NSEvent.mouseLocation
         let origin = frame.origin
         var moving = false
+        var snapped = false
         while let next = nextEvent(matching: [.leftMouseDragged, .leftMouseUp]), next.type != .leftMouseUp {
             let point = NSEvent.mouseLocation
             let dx = point.x - start.x, dy = point.y - start.y
             if !moving, hypot(dx, dy) < 2 { continue }
             moving = true
             var proposed = NSRect(origin: NSPoint(x: origin.x + dx, y: origin.y + dy), size: frame.size)
+            let free = proposed
             proposed = snap(proposed)
+            // A tap as it lines up, not again while it stays lined up.
+            if proposed.origin != free.origin, !snapped { Haptics.tap(.linedUp) }
+            snapped = proposed.origin != free.origin
             if let top = NSScreen.containing(point)?.visibleFrame.maxY, proposed.maxY > top { proposed.origin.y = top - proposed.height }
             setFrameOrigin(proposed.origin)
         }

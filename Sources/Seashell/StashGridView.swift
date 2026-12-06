@@ -36,6 +36,9 @@ final class StashGridView: NSCollectionView {
     func reload(showing items: [StashItem], after old: [StashItem], byName: Bool = false, landing: Bool = true) {
         let key: (StashItem) -> String = byName ? { $0.name } : { $0.url.path(percentEncoded: false) }
         let selected = Set(selectedItemIndexes.compactMap { old.indices.contains($0) ? key(old[$0]) : nil })
+        // Tiles moved along for a drop go back at once: the drop's tile now
+        // takes the first place, so they stay where they are.
+        makeRoom(0, animated: false)
         reloadData()
         let again = items.indices.filter { selected.contains(key(items[$0])) }.map { IndexPath(item: $0, section: itemSection) }
         selectItems(at: Set(again), scrollPosition: [])
@@ -137,6 +140,95 @@ final class StashGridView: NSCollectionView {
 
     /// The grab shelf is never the key window: the first click must start a drag.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // MARK: Making room for a drop
+
+    /// A drag from another app is over the grid: the tiles move along a
+    /// place for each thing it brings, opening the first places, where those
+    /// land (newest first), and move back if it leaves. Dropped, the room
+    /// stays open until they're there (`reload`), or for a couple of seconds
+    /// if they don't come. Not with Reduce Motion.
+    private var roomMade = 0
+    private var closeRoom: Task<Void, Never>?
+    /// The most places it opens: past this, the rest just turn up.
+    private static let mostRoom = 12
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let operation = super.draggingEntered(sender)
+        makeRoom(room(for: sender, operation))
+        return operation
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let operation = super.draggingUpdated(sender)
+        makeRoom(room(for: sender, operation))
+        return operation
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        super.draggingExited(sender)
+        makeRoom(0)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let accepted = super.performDragOperation(sender)
+        guard accepted, roomMade > 0 else {
+            makeRoom(0)
+            return accepted
+        }
+        closeRoom = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.makeRoom(0)
+        }
+        return accepted
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        super.draggingEnded(sender)
+        if closeRoom == nil { makeRoom(0) }
+    }
+
+    /// Places for what's being dragged in from another app, if it can be dropped.
+    private func room(for sender: any NSDraggingInfo, _ operation: NSDragOperation) -> Int {
+        guard !operation.isEmpty, sender.draggingSource == nil else { return 0 }
+        return min(Self.mostRoom, max(1, sender.draggingPasteboard.pasteboardItems?.count ?? 1))
+    }
+
+    /// Moves the visible tiles along `places` (back with 0).
+    private func makeRoom(_ places: Int, animated: Bool = true) {
+        closeRoom?.cancel()
+        closeRoom = nil
+        guard places != roomMade, places == 0 || !Motion.isReduced else { return }
+        roomMade = places
+        let section = itemSection
+        let count = numberOfItems(inSection: section)
+        let frame = { (index: Int) in self.layoutAttributesForItem(at: IndexPath(item: index, section: section))?.frame }
+        for path in indexPathsForVisibleItems() where path.section == section {
+            guard let cell = item(at: path) as? StashItemCell, let from = frame(path.item) else { continue }
+            var offset = CGSize.zero
+            if places > 0, let to = place(path.item + places, count: count, frame: frame) {
+                offset = CGSize(width: to.minX - from.minX, height: to.minY - from.minY)
+            }
+            cell.makeRoom(by: offset, animated: animated)
+        }
+    }
+
+    /// Where the tile at `index` goes: its own frame, or past the last tile,
+    /// along the rows after it.
+    private func place(_ index: Int, count: Int, frame: (Int) -> NSRect?) -> NSRect? {
+        if index < count { return frame(index) }
+        guard count > 0, let first = frame(0), var slot = frame(count - 1) else { return nil }
+        let second = frame(1).flatMap { $0.minY == first.minY ? $0 : nil }
+        let along = second.map { $0.minX - first.minX } ?? slot.width + 6
+        let lineSpacing = (collectionViewLayout as? NSCollectionViewFlowLayout)?.minimumLineSpacing ?? 6
+        for _ in count...index {
+            slot = slot.maxX + along <= bounds.width
+                ? slot.offsetBy(dx: along, dy: 0)
+                : NSRect(x: first.minX, y: slot.maxY + lineSpacing, width: slot.width, height: slot.height)
+        }
+        return slot
+    }
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
@@ -385,6 +477,32 @@ final class StashItemCell: NSCollectionViewItem {
         isHovered = false
         updateLift(animated: false)
         view.layer?.removeAnimation(forKey: "land")
+        makeRoom(by: .zero, animated: false)
+    }
+
+    /// How far along it has moved to make room for a drop, in the grid's points.
+    private var roomOffset = CGSize.zero
+
+    /// Moved along by `offset` (in the grid's points, y down) while a drop
+    /// is coming, or back with `.zero`; added to whatever else it's doing
+    /// (lifted, landing).
+    func makeRoom(by offset: CGSize, animated: Bool) {
+        guard let layer = view.layer, offset != roomOffset else { return }
+        let up = Motion.upward(for: layer)
+        let shift = { (size: CGSize) in NSValue(size: CGSize(width: size.width, height: -up * size.height)) }
+        let from = roomOffset
+        roomOffset = offset
+        layer.removeAnimation(forKey: "making room")
+        guard animated || offset != .zero else { return }
+        let move = CABasicAnimation(keyPath: "transform.translation")
+        move.fromValue = shift(from)
+        move.toValue = shift(offset)
+        move.isAdditive = true
+        move.duration = animated ? 0.22 : 0
+        move.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0.7, 0.4, 1)
+        move.fillMode = .forwards
+        move.isRemovedOnCompletion = offset == .zero
+        layer.add(move, forKey: "making room")
     }
 
     private func updateBackground() {

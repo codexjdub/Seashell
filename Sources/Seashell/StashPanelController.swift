@@ -309,6 +309,9 @@ final class StashPanelController: NSViewController {
     }
 
     private func show(shelfNamed name: String) {
+        let names = store.shelves.map(\.name)
+        let forward = (names.firstIndex(of: name) ?? 0) > (names.firstIndex(of: currentShelfName) ?? 0)
+        let leaving = name != currentShelfName && view.window?.isVisible == true && !Motion.isReduced ? pictureOfShelf() : nil
         // Another shelf: the last one's empty state goes, so an empty one
         // coming into view gets the next hint. The same one again keeps its hint.
         if name != currentShelfName {
@@ -321,6 +324,68 @@ final class StashPanelController: NSViewController {
         isSwitchingShelf = true
         refresh()
         isSwitchingShelf = false
+        if let leaving { slideIn(replacing: leaving, forward: forward) }
+    }
+
+    // MARK: Sliding between shelves
+
+    /// What the shelf shows now (its tiles, or its empty shell and hint), as
+    /// a picture, to slide away as the next shelf slides in.
+    private func pictureOfShelf() -> (image: CGImage, frame: NSRect)? {
+        guard let scroll = grid.enclosingScrollView, let layer = view.layer, let window = view.window,
+              scroll.frame.width >= 1, scroll.frame.height >= 1 else { return nil }
+        let frame = scroll.frame
+        let scale = window.backingScaleFactor
+        guard let context = CGContext(data: nil, width: Int(frame.width * scale), height: Int(frame.height * scale),
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -frame.minX, y: view.isFlipped ? frame.maxY : -frame.minY)
+        if view.isFlipped { context.scaleBy(x: 1, y: -1) }
+        layer.render(in: context)
+        return context.makeImage().map { ($0, frame) }
+    }
+
+    /// Shelves side by side: the one that was showing slides away from the
+    /// tab you picked and fades, as the new one slides in from that side
+    /// (from the right for a tab further along), in a quarter of a second.
+    private func slideIn(replacing leaving: (image: CGImage, frame: NSRect), forward: Bool) {
+        let distance = min(48, leaving.frame.width * 0.12) * (forward ? 1 : -1)
+        let curve = CAMediaTimingFunction(controlPoints: 0.3, 0.7, 0.4, 1)
+        let duration: CFTimeInterval = 0.26
+        func slide(_ layer: CALayer, from: CGFloat, to: CGFloat, fading: (from: Float, to: Float)) {
+            let move = CABasicAnimation(keyPath: "transform.translation.x")
+            move.fromValue = from
+            move.toValue = to
+            move.isAdditive = true
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = fading.from
+            fade.toValue = fading.to
+            let group = CAAnimationGroup()
+            group.animations = [move, fade]
+            group.duration = duration
+            group.timingFunction = curve
+            layer.add(group, forKey: "shelf slide")
+        }
+        // Away, inside the shelf's frame.
+        let cover = PassThroughView(frame: leaving.frame)
+        cover.wantsLayer = true
+        cover.layer?.masksToBounds = true
+        let picture = CALayer()
+        picture.frame = CGRect(origin: .zero, size: leaving.frame.size)
+        picture.contents = leaving.image
+        picture.opacity = 0
+        cover.layer?.addSublayer(picture)
+        view.addSubview(cover)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { cover.removeFromSuperview() }
+        slide(picture, from: 0, to: -distance, fading: (1, 0))
+        CATransaction.commit()
+        // In: the tiles inside the scroll view, which keeps them in its frame.
+        if let tiles = grid.layer { slide(tiles, from: distance, to: 0, fading: (0, tiles.opacity)) }
+        for empty in [emptyShell, emptyLabel] where !empty.isHidden {
+            if let layer = empty.layer { slide(layer, from: distance, to: 0, fading: (0, layer.opacity)) }
+        }
     }
 
     // MARK: Tabs
@@ -1032,12 +1097,20 @@ extension ShelfTabButton: NSSpringLoadingDestination {
 
     func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) {
         springHighlight = .none
-        if activated { onSpring?() }
+        if activated {
+            Haptics.tap(.linedUp)
+            onSpring?()
+        }
     }
 
     func springLoadingExited(_ draggingInfo: any NSDraggingInfo) {
         springHighlight = .none
     }
+}
+
+/// A view that lets clicks and drops through to whatever is underneath.
+final class PassThroughView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// A label that lets clicks and drags through to whatever is underneath.

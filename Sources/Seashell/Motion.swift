@@ -61,6 +61,32 @@ enum Motion {
     }
 }
 
+/// A soft tap under the finger on a Force Touch trackpad, at moments that
+/// settle something: the panel giving in to a pull, a tear-off snapping into
+/// place, a tab springing open, a drop landing. Felt only while a finger is
+/// on the trackpad, and not at all if the trackpad's "Force Click and haptic
+/// feedback" is off; nothing on other mice and trackpads.
+@MainActor
+enum Haptics {
+    enum Tap {
+        /// The panel opens or closes under the fingers.
+        case gaveIn
+        /// A tear-off lines up with an edge or another tear-off; a tab springs open.
+        case linedUp
+        /// Something landed on a shelf.
+        case landed
+    }
+
+    static func tap(_ tap: Tap) {
+        let pattern: NSHapticFeedbackManager.FeedbackPattern = switch tap {
+        case .gaveIn: .levelChange
+        case .linedUp: .alignment
+        case .landed: .generic
+        }
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
+    }
+}
+
 /// A small pearl: a highlight up and to the left, darkening to the rim, with
 /// a slight shadow. The shell holds one while something new has arrived; new
 /// arrivals get one on their tile; three float up when a to-do list is done.
@@ -183,9 +209,10 @@ final class PearlView: NSView {
 enum Flight {
     /// `window`'s picture, over a backdrop like its own (`background`: its
     /// rounded material, in the window's coordinates), shrinks into the middle
-    /// of `target` (screen coordinates) as it fades, easing in.
+    /// of `target` (screen coordinates) as it fades, easing in. `landed` is
+    /// called once it's there.
     static func shrink(_ window: NSWindow, into target: NSRect, background: (frame: NSRect, material: NSVisualEffectView.Material, cornerRadius: CGFloat),
-                       duration: TimeInterval = 0.4) {
+                       duration: TimeInterval = 0.4, landed: (@MainActor @Sendable () -> Void)? = nil) {
         guard let content = window.contentView, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
             return window.orderOut(nil)
         }
@@ -232,7 +259,10 @@ enum Flight {
             ghost.animator().setFrame(end, display: true)
             ghost.animator().alphaValue = 0.15
         }, completionHandler: {
-            MainActor.assumeIsolated { ghost.orderOut(nil) }
+            MainActor.assumeIsolated {
+                ghost.orderOut(nil)
+                landed?()
+            }
         })
     }
 }

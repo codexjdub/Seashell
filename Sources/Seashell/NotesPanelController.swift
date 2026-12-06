@@ -112,6 +112,10 @@ final class NotesPanelController: NSViewController {
     /// In snow season, snow over the header, behind everything else, while
     /// the cat is there: a flurry as the panel opens after an hour closed.
     private let snow = NotesSnow()
+    /// Midnight to five, stars between "Notes" and the cat, behind everything.
+    private let stars = NotesStars()
+    /// Between `willShow` and `willHide`.
+    private var isOpen = false
 
     /// Something happened on the shelves that the cat reacts to.
     func catReact(_ reaction: NotesCat.Reaction) {
@@ -193,9 +197,11 @@ final class NotesPanelController: NSViewController {
         // A separator wants to stay a few points tall; tied to the list, it would squash it.
         divider.setContentHuggingPriority(.defaultLow, for: .vertical)
 
-        editor.textView.onTick = { [weak self] allDone in self?.cat.react(.ticked(allDone: allDone)) }
+        editor.textView.onTick = { [weak self] allDone, longList in
+            self?.cat.react(.ticked(allDone: allDone, longList: longList))
+        }
 
-        for subview in [snow, header, listScroll, divider, editorScroll, placeholder, cat] {
+        for subview in [stars, snow, header, listScroll, divider, editorScroll, placeholder, cat] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(subview)
         }
@@ -239,6 +245,17 @@ final class NotesPanelController: NSViewController {
             snow.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             snow.trailingAnchor.constraint(equalTo: root.trailingAnchor),
         ])
+        // The same height, from just past "Notes" and its button to the cat.
+        let starsEnd = stars.trailingAnchor.constraint(equalTo: cat.leadingAnchor, constant: -4)
+        starsEnd.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            stars.topAnchor.constraint(equalTo: snow.topAnchor),
+            stars.bottomAnchor.constraint(equalTo: snow.bottomAnchor),
+            stars.leadingAnchor.constraint(equalTo: header.trailingAnchor, constant: 8),
+            starsEnd,
+            stars.widthAnchor.constraint(greaterThanOrEqualToConstant: 0),
+        ])
+        cat.onLookChanged = { [weak self] in self?.updateStars() }
         view = root
         observeChanges { [weak self] in self?.refresh() }
         observeChanges { [weak self] in self?.applyTextSize() }
@@ -259,7 +276,13 @@ final class NotesPanelController: NSViewController {
         if cat.isHidden != hide {
             cat.isHidden = hide
             if hide { snow.clear() }
+            updateStars()
         }
+    }
+
+    /// Lit from midnight to five while the panel is open and the cat is there.
+    private func updateStars() {
+        stars.show(isOpen && cat.isLateNight && !cat.isHidden)
     }
 
     /// Re-sizes text, rows and the list. Reads the text size, so it runs again when that changes.
@@ -293,7 +316,9 @@ final class NotesPanelController: NSViewController {
             open(note)
         }
         updatePlaceholder(appearing: true)
+        isOpen = true
         cat.shown()
+        updateStars()
         if cat.snows, !cat.isHidden {
             if snow.opened() { cat.batAtSnowflake() }
         } else {
@@ -306,6 +331,8 @@ final class NotesPanelController: NSViewController {
         leaveCurrent()
         cat.hidden()
         snow.closed()
+        isOpen = false
+        updateStars()
     }
 
     // MARK: Following the store
@@ -909,6 +936,7 @@ extension NotesPanelController: NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
         if info.draggingSource as? NSTableView === table {
+            if let window = tableView.window { cat.watchNote(at: window.convertPoint(toScreen: info.draggingLocation)) }
             guard let landing = landingRow(near: row) else { return [] }
             tableView.setDropRow(landing, dropOperation: .above)
             return .move
@@ -956,6 +984,7 @@ extension NotesPanelController: NSTableViewDataSource, NSTableViewDelegate {
         guard order != names else { return false }
         note("moved \(dragged.title) in the list")
         movedInList = true
+        cat.react(.noteMoved)
         pendingMove = Pending(key: .note(name))
         do {
             try store.library.saveOrder(order)

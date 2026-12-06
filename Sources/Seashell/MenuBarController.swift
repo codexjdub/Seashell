@@ -60,6 +60,30 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSWindowDelegate, NSDra
         return window.frame
     }
 
+    /// Something was just stashed through the icon (dropped on it, the drop
+    /// shelf flying into it, Stash in Seashell from the Services menu): the
+    /// shell squashes and bounces, as the panel's does when a drop lands.
+    /// Not with Reduce Motion on.
+    func bounce() {
+        guard !Motion.isReduced, let button = statusItem.button else { return }
+        button.wantsLayer = true
+        guard let layer = button.layer else { return }
+        // Round the middle of the button, wherever its layer's anchor is.
+        let size = layer.bounds.size
+        let middle = CGPoint(x: size.width * (0.5 - layer.anchorPoint.x), y: size.height * (0.5 - layer.anchorPoint.y))
+        let squash = { (x: CGFloat, y: CGFloat) -> NSValue in
+            let toMiddle = CATransform3DMakeTranslation(-middle.x, -middle.y, 0)
+            let scaled = CATransform3DConcat(toMiddle, CATransform3DMakeScale(1 + x, 1 + y, 1))
+            return NSValue(caTransform3D: CATransform3DConcat(scaled, CATransform3DMakeTranslation(middle.x, middle.y, 0)))
+        }
+        let bounce = CAKeyframeAnimation(keyPath: "transform")
+        bounce.values = [squash(0, 0), squash(0.18, -0.18), squash(-0.08, 0.08), squash(0, 0)]
+        bounce.keyTimes = [0, 0.3, 0.6, 1]
+        bounce.duration = 0.36
+        bounce.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0.7, 0.4, 1)
+        layer.add(bounce, forKey: "bounce")
+    }
+
     /// Whether `point` (screen coordinates) is on the menu bar icon.
     func isOnIcon(_ point: NSPoint) -> Bool {
         guard let frame = statusItem.button?.window?.frame else { return false }
@@ -194,6 +218,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSWindowDelegate, NSDra
             Log.error("No \(SeashellFolders.defaultShelfName) shelf to stash into")
             return false
         }
-        return dropper.accept(sender, into: main.url)
+        let accepted = dropper.accept(sender, into: main.url)
+        if accepted { bounce() }
+        return accepted
     }
 }

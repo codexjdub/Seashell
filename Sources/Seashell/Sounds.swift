@@ -154,6 +154,76 @@ enum Sounds {
         }
     }
 
+    // MARK: The sea, in the shell
+
+    private static var sea: NSSound?
+    private static var seaFade: Task<Void, Never>?
+
+    /// Holding the shell to your ear: the sea, swelling in over a second, on
+    /// and on until `listen(false)`, when it ebbs away. Seashell's own, with
+    /// the cat on too, and only while sounds play at all.
+    static func listen(_ on: Bool) {
+        seaFade?.cancel()
+        if on {
+            guard AppSettings.shared.playsSounds, systemSoundsOn else { return }
+            if sea == nil {
+                sea = NSSound(data: wav(surf()))
+                sea?.loops = true
+            }
+            guard let sea, !sea.isPlaying else { return fade(to: 0.6, over: 1) }
+            sea.volume = 0
+            sea.play()
+        }
+        fade(to: on ? 0.6 : 0, over: on ? 1 : 0.8)
+    }
+
+    private static func fade(to volume: Float, over seconds: Double) {
+        guard let sea, sea.isPlaying else { return }
+        let from = sea.volume
+        seaFade = Task {
+            let steps = 30
+            for step in 1...steps {
+                try? await Task.sleep(for: .seconds(seconds / Double(steps)))
+                guard !Task.isCancelled else { return }
+                sea.volume = from + (volume - from) * Float(step) / Float(steps)
+            }
+            if volume == 0 { sea.stop() }
+        }
+    }
+
+    /// Surf, 8 s that loop: a low wash all the time, and two waves that swell
+    /// for a second and a half, break brighter and run back out, the second
+    /// smaller. Noise, filtered: the low part rumbles, the high part hisses
+    /// as a wave breaks.
+    private static func surf() -> [Double] {
+        let length = Int(rate * 8), overlap = Int(rate * 0.5)
+        var seed: UInt64 = 0x0CEA_5EA5
+        var low = 0.0, high = 0.0
+        let waves: [(start: Double, strength: Double)] = [(0.2, 1), (4.4, 0.7)]
+        var raw = (0..<(length + overlap)).map { i -> Double in
+            let t = Double(i % length) / rate
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let noise = Double(Int64(bitPattern: seed) >> 11) / Double(1 << 52)
+            low += 0.05 * (noise - low)
+            high += 0.4 * (noise - high)
+            let swell = waves.reduce(0.0) { sum, wave in
+                var since = t - wave.start
+                if since < 0 { since += 8 }
+                let rising = since < 1.6 ? pow(since / 1.6, 2) : exp(-(since - 1.6) / 1.1)
+                return sum + wave.strength * rising
+            }
+            return 0.5 * low * (0.35 + swell) + 0.22 * (high - low) * swell * swell
+        }
+        // The end fades into the start, so the loop has no seam.
+        for i in 0..<overlap {
+            let w = Double(i) / Double(overlap)
+            raw[i] = raw[i] * w + raw[length + i] * (1 - w)
+        }
+        raw.removeLast(overlap)
+        let peak = raw.reduce(0) { max($0, abs($1)) }
+        return peak > 0 ? raw.map { $0 / peak * 0.7 } : raw
+    }
+
     /// 16-bit mono PCM in a WAV file's wrapping, for NSSound.
     private static func wav(_ samples: [Double]) -> Data {
         var data = Data()

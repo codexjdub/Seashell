@@ -21,8 +21,12 @@ import SeashellCore
 /// Esc goes to the window (the panel saves and closes) instead of the text
 /// view's usual "suggest completions".
 final class NoteTextView: NSTextView, NSTextStorageDelegate {
-    /// A to-do was ticked with a click or ⌘Return; true if every to-do in the note is now done.
-    var onTick: ((_ allDone: Bool) -> Void)?
+    /// A to-do was ticked with a click or ⌘Return: `allDone` if every to-do
+    /// in the note is now done, `longList` if they're done and there are
+    /// `longList` or more.
+    var onTick: ((_ allDone: Bool, _ longList: Bool) -> Void)?
+    /// As many to-dos as this or more make a long list, with a bigger finish.
+    static let longList = 10
     /// While a click or ⌘Return ticks or unticks to-dos: the text changes, but nothing was typed.
     private(set) var isTicking = false
 
@@ -167,14 +171,17 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
     }
 
     /// Just ticked, by a click or ⌘Return: the strike sweeps through each, and
-    /// a bell; if that leaves none open, pearls and the chime instead. Then `onTick`.
+    /// a bell; if that leaves none open, pearls and the chime instead (more
+    /// pearls for a long list). Then `onTick`.
     private func showTicked(_ items: [Checklist.Item]) {
         guard let last = items.last else { return }
-        let allDone = Checklist.items(in: string).allSatisfy(\.isDone)
+        let all = Checklist.items(in: string)
+        let allDone = all.allSatisfy(\.isDone)
+        let longList = allDone && all.count >= Self.longList
         items.forEach(drawStrike(through:))
-        if allDone { sendPearls(from: last) }
+        if allDone { sendPearls(from: last, many: longList) }
         Sounds.play(allDone ? .allDone : .ticked)
-        onTick?(allDone)
+        onTick?(allDone, longList)
     }
 
     // MARK: Ticking, shown
@@ -222,15 +229,19 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         CATransaction.commit()
     }
 
-    /// The last to-do ticked: three tiny pearls float up from its box.
-    private func sendPearls(from item: Checklist.Item) {
+    /// The last to-do ticked: three tiny pearls float up from its box; with
+    /// `many`, nine fan out higher.
+    private func sendPearls(from item: Checklist.Item, many: Bool = false) {
         guard !Motion.isReduced, let layer, let box = lineRects(of: item.box).first else { return }
         let start = Motion.layerPoint(NSPoint(x: box.midX, y: box.midY), in: self)
         let up: CGFloat = layer.contentsAreFlipped() ? -1 : 1
         let scale = window?.backingScaleFactor ?? 2
-        for (index, drift) in [CGFloat(-6), 0, 6].enumerated() {
+        let drifts: [CGFloat] = many ? [-24, -18, -12, -6, 0, 6, 12, 18, 24] : [-6, 0, 6]
+        for (index, drift) in drifts.enumerated() {
+            // A fan: higher in the middle.
+            let height: CGFloat = many ? 46 - abs(drift) * 0.6 : 30
             let pearl = PearlLayer()
-            pearl.side = 5
+            pearl.side = many && index.isMultiple(of: 2) ? 6 : 5
             pearl.setScale(scale)
             pearl.position = start
             pearl.opacity = 0
@@ -238,15 +249,15 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
             layer.addSublayer(pearl)
             let rise = CABasicAnimation(keyPath: "position")
             rise.fromValue = NSValue(point: start)
-            rise.toValue = NSValue(point: CGPoint(x: start.x + drift, y: start.y + 30 * up))
+            rise.toValue = NSValue(point: CGPoint(x: start.x + drift, y: start.y + height * up))
             rise.timingFunction = CAMediaTimingFunction(name: .easeOut)
             let fade = CAKeyframeAnimation(keyPath: "opacity")
             fade.values = [0, 1, 1, 0]
             fade.keyTimes = [0, 0.15, 0.6, 1]
             let group = CAAnimationGroup()
             group.animations = [rise, fade]
-            group.duration = 0.7
-            group.beginTime = CACurrentMediaTime() + Double(index) * 0.07
+            group.duration = many ? 0.95 : 0.7
+            group.beginTime = CACurrentMediaTime() + Double(index) * (many ? 0.045 : 0.07)
             group.fillMode = .backwards
             CATransaction.begin()
             CATransaction.setCompletionBlock { pearl.removeFromSuperlayer() }

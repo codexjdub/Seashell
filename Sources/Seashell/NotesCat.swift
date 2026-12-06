@@ -12,6 +12,9 @@ import SeashellCore
 /// - A new note: it hops into a note-shaped box for a moment. A to-do ticked:
 ///   a paw pat and a sparkle; ticking the last one gets happy eyes, hearts and
 ///   a purr.
+///   Ticking the last of a long list (`NoteTextView.longList`) gets a hop too.
+/// - Dragging a note up or down the list: its eyes follow the note, and it
+///   nods once it's dropped in its new place.
 /// - Pinning a note: it sits up proud and gives a slow blink. Moving one to
 ///   the Trash: it swats, then looks away as if nothing happened.
 /// - Read Aloud: ears up, its head tilting while it listens, and no dozing off.
@@ -24,6 +27,8 @@ import SeashellCore
 ///   few minutes it rests its chin on its paws, dozes off and tucks its tail
 ///   round. Typing, hovering over it or something arriving wakes it, with a
 ///   yawn and a stretch.
+/// - Good morning: the first time the panel opens each day (from five, when
+///   the nightcap comes off), it stretches, yawns and says "mrrp".
 /// - What it has on goes by the Mac's date and time (`CatLook`): a Santa hat
 ///   in December, a pumpkin in October, and something of its own on a few
 ///   special days (a party blower, a heart balloon, a cake on a birthday,
@@ -32,6 +37,7 @@ import SeashellCore
 ///   opens. A black cat on Friday the 13th; a nightcap and sleepy eyes late
 ///   at night. In deep winter snow falls as the panel opens, if it has been
 ///   closed a while (`NotesSnow`), and it bats one of the flakes away.
+///   Late at night stars twinkle over the header (`NotesStars`).
 ///
 /// Drawn in code from the mock-up's shapes, on a 120 × 76 grid drawn with y
 /// down and flipped to Core Animation's y up. Each part that moves (tail, body,
@@ -41,7 +47,10 @@ import SeashellCore
 final class NotesCat: NSView {
     enum Reaction {
         case newNote
-        case ticked(allDone: Bool)
+        /// A to-do ticked; `longList` when that was the last of ten or more.
+        case ticked(allDone: Bool, longList: Bool = false)
+        /// A note dragged to a new place in the list.
+        case noteMoved
         case pinned
         case trashed
         /// Something dropped onto a shelf in the panel.
@@ -808,10 +817,38 @@ final class NotesCat: NSView {
         updateLook()
         restart()
         celebrate()
+        greetTheDay()
     }
 
     /// Snow season (`CatLook`): the panel shows snow on the header (`NotesSnow`).
     var snows: Bool { today.snows }
+    /// Midnight to five (`CatLook`): the panel shows stars over the header (`NotesStars`).
+    var isLateNight: Bool { today.isLateNight }
+    /// What it has on changed (at midnight, at five, as the panel opens).
+    var onLookChanged: (() -> Void)?
+
+    /// The day it last said good morning, kept on this Mac across restarts.
+    private static let greetedKey = "catGreeted"
+    /// Until when it's busy saying good morning (system uptime).
+    private var greetingUntil: TimeInterval = 0
+
+    /// The first time the panel opens each day, from five on: a stretch, a
+    /// big yawn and a "mrrp". Not on a day it celebrates, which has a show
+    /// of its own.
+    private func greetTheDay() {
+        guard isRunning, !today.isLateNight, !today.celebrates else { return }
+        let date = Calendar.current.dateComponents([.year, .month, .day], from: .now)
+        let day = "\(date.year ?? 0)-\(date.month ?? 0)-\(date.day ?? 0)"
+        guard UserDefaults.standard.string(forKey: Self.greetedKey) != day else { return }
+        UserDefaults.standard.set(day, forKey: Self.greetedKey)
+        greetingUntil = ProcessInfo.processInfo.systemUptime + 2.6
+        run("good morning") { cat in
+            guard await cat.pause(0.35) else { return }
+            cat.yawnAndStretch()
+            guard await cat.pause(1.6) else { return }
+            cat.pop(.mrrp)
+        }
+    }
 
     /// What it has on, for the date and time now.
     private func updateLook() {
@@ -832,6 +869,7 @@ final class NotesCat: NSView {
         if let end = CatLook.lateNightEnds(after: .now) {
             after(end.timeIntervalSinceNow + 1, "late night") { [weak self] in self?.updateLook() }
         }
+        onLookChanged?()
     }
 
     /// Each day's things, shown only on that day.
@@ -916,8 +954,10 @@ final class NotesCat: NSView {
     /// celebrates, which has a show of its own.
     func batAtSnowflake() {
         guard isRunning, today.snows, !today.celebrates, !Self.reduceMotion else { return }
+        // After its good morning, if it's saying that.
+        let wait = max(0.7, greetingUntil - ProcessInfo.processInfo.systemUptime)
         run("snowflake") { cat in
-            guard await cat.pause(0.7) else { return }
+            guard await cat.pause(wait) else { return }
             await cat.watchAndBat()
         }
     }
@@ -1076,9 +1116,10 @@ final class NotesCat: NSView {
         switch reaction {
         case .newNote:
             hopIntoBox()
-        case .ticked(let allDone):
+        case .ticked(let allDone, let longList):
             if allDone {
-                beHappy(for: 2.4, hearts: 3)
+                beHappy(for: longList ? 3 : 2.4, hearts: longList ? 5 : 3)
+                if longList { hop() }
             } else {
                 movePaw(.pat)
                 pop(.spark)
@@ -1102,7 +1143,7 @@ final class NotesCat: NSView {
                     self?.updatePose(animated: true)
                 }
             }
-        case .shelfDrop:
+        case .shelfDrop, .noteMoved:
             nod()
         case .dragOut:
             movePaw(.wave)
@@ -1797,6 +1838,17 @@ final class NotesCat: NSView {
 
     // MARK: Watching a drag
 
+    /// A note being dragged up or down the list is at `point` on screen: its
+    /// eyes follow it. No crouch: it's watching, not hunting.
+    func watchNote(at point: NSPoint) {
+        guard isRunning else { return }
+        guard !doing.contains(.asleep) else { return wake(yawning: false) }
+        stopIdleMove()
+        stopDozing()
+        restartDozing()
+        look(at: point)
+    }
+
     private func dragMoved(to point: NSPoint) {
         guard isRunning, let window, window.frame.contains(point) else { return }
         guard !doing.contains(.asleep) else { return wake(yawning: false) }
@@ -2007,7 +2059,7 @@ final class NotesCat: NSView {
     // MARK: Little things that float up
 
     private enum Glyph {
-        case bang, heart, spark, z, note, purr
+        case bang, heart, spark, z, note, purr, mrrp
 
         var text: String {
             switch self {
@@ -2017,6 +2069,7 @@ final class NotesCat: NSView {
             case .z: "z"
             case .note: "♪"
             case .purr: "prrr"
+            case .mrrp: "mrrp"
             }
         }
 
@@ -2025,11 +2078,11 @@ final class NotesCat: NSView {
             case .bang: .controlAccentColor
             case .heart: NSColor(srgbRed: 0.937, green: 0.365, blue: 0.478, alpha: 1)
             case .spark: NSColor(srgbRed: 0.96, green: 0.71, blue: 0, alpha: 1)
-            case .z, .note, .purr: .secondaryLabelColor
+            case .z, .note, .purr, .mrrp: .secondaryLabelColor
             }
         }
 
-        var size: CGFloat { self == .purr ? 10 : self == .bang ? 15 : 12 }
+        var size: CGFloat { self == .purr || self == .mrrp ? 10 : self == .bang ? 15 : 12 }
     }
 
     /// Floats up beside its head and fades; with Reduce Motion it only fades.

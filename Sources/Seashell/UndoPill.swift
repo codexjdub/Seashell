@@ -5,8 +5,9 @@ import SeashellCore
 /// ("Moved 2 items to “Work”"), with an Undo button that takes that back
 /// (what ⌘Z does, unless something newer was done elsewhere since).
 /// It goes after 4 seconds, when hidden (its shelf goes away, something else
-/// is done) or when it says something new. It rises into place; with Reduce
-/// Motion on, it just appears.
+/// is done) or when it says something new; a thin ring after Undo runs down
+/// as those seconds go. It rises into place; with Reduce Motion on, it just
+/// appears.
 @MainActor
 final class UndoPill: NSView {
     private static let shownFor: Duration = .seconds(4)
@@ -14,6 +15,8 @@ final class UndoPill: NSView {
 
     private let label = NSTextField(labelWithString: "")
     private lazy var button = NSButton(title: "Undo", target: self, action: #selector(undoClicked))
+    private let ring = CountdownRing()
+    private var ringSize: NSLayoutConstraint?
     private var onUndo: (() -> Void)?
     /// Called once it goes, however it goes.
     private var onGone: (() -> Void)?
@@ -37,16 +40,22 @@ final class UndoPill: NSView {
         button.isBordered = false
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for view in [label, button] {
+        for view in [label, button, ring] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        let ringSize = ring.widthAnchor.constraint(equalToConstant: 11)
+        self.ringSize = ringSize
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
             button.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 12),
-            button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             button.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ring.leadingAnchor.constraint(equalTo: button.trailingAnchor, constant: 5),
+            ring.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -13),
+            ring.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ringSize,
+            ring.heightAnchor.constraint(equalTo: ring.widthAnchor),
             heightAnchor.constraint(equalTo: label.heightAnchor, constant: 14),
         ])
         isHidden = true
@@ -96,6 +105,9 @@ final class UndoPill: NSView {
         button.attributedTitle = NSAttributedString(string: "Undo", attributes: [
             .font: UIScale.font(13, weight: .semibold), .foregroundColor: NSColor.controlAccentColor,
         ])
+        ringSize?.constant = UIScale.pt(11)
+        ring.isHidden = false
+        ring.start(Self.shownFor)
         let wasHidden = isHidden
         isHidden = false
         if wasHidden {
@@ -129,6 +141,7 @@ final class UndoPill: NSView {
     func stay() {
         hideLater?.cancel()
         hideLater = nil
+        ring.isHidden = true
     }
 
     /// Hides it if it still says what it did when `shown` was `number`.
@@ -166,5 +179,65 @@ final class UndoPill: NSView {
         onUndo = nil  // a second click doesn't take back something older
         stay()
         undo?()
+    }
+}
+
+/// How long the pill has left: a thin ring in the accent color, from twelve
+/// o'clock round, that runs back to twelve as the seconds go, over a faint
+/// track.
+@MainActor
+private final class CountdownRing: NSView {
+    private let track = CAShapeLayer()
+    private let left = CAShapeLayer()
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        for ring in [track, left] {
+            ring.fillColor = nil
+            ring.lineWidth = 1.5
+            layer?.addSublayer(ring)
+        }
+        left.lineCap = .round
+        left.strokeEnd = 0
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        track.strokeColor = NSColor.separatorColor.cgColor
+        left.strokeColor = NSColor.controlAccentColor.cgColor
+    }
+
+    override func layout() {
+        super.layout()
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let radius = max(0, min(bounds.width, bounds.height) / 2 - 1)
+        let path = CGMutablePath()
+        path.addArc(center: center, radius: radius, startAngle: .pi / 2, endAngle: .pi / 2 - 2 * .pi, clockwise: true)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for ring in [track, left] {
+            ring.frame = bounds
+            ring.path = path
+        }
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let scale = window?.backingScaleFactor ?? 2
+        [track, left].forEach { $0.contentsScale = scale }
+    }
+
+    /// Full, running down to nothing over `time`.
+    func start(_ time: Duration) {
+        let run = CABasicAnimation(keyPath: "strokeEnd")
+        run.fromValue = 1
+        run.toValue = 0
+        run.duration = Double(time.components.seconds) + Double(time.components.attoseconds) / 1e18
+        left.add(run, forKey: "countdown")
     }
 }

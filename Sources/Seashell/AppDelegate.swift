@@ -89,11 +89,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.onModeChanged = { [settingsWindow] in settingsWindow.settleDown() }
         panel.ignoresClick = { [weak self] point in self?.menuBar?.isOnIcon(point) ?? false }
         let services = ServiceProvider(store: store, notesStore: notesStore, dropper: dropper, panel: panel)
+        services.onStashed = { [weak self] in self?.menuBar?.bounce() }
         self.services = services
         NSApp.servicesProvider = services
         let floatingShelf = FloatingShelf(store: store, dropper: dropper)
         self.floatingShelf = floatingShelf
         floatingShelf.iconFrame = { [weak self] in self?.menuBar?.iconFrame }
+        floatingShelf.onLanded = { [weak self] in self?.menuBar?.bounce() }
 
         dragWatcher.onShake = { point in
             guard AppSettings.shared.allowsShake() else { return }
@@ -142,10 +144,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 panel.peekClosed(fraction)
             case .done(.pullDown):
                 guard settings.opensOnPullDown else { return panel.endPeek() }
+                Haptics.tap(.gaveIn)
                 panel.open(on: screen, reason: "pull down at top edge")
             case .done(.pushUp):
                 // A window taken out isn't at the top edge to push away.
                 guard !panel.isOut else { return panel.endPeek() }
+                Haptics.tap(.gaveIn)
                 panel.close(reason: "push up at top edge")
             case .stopped:
                 panel.endPeek()

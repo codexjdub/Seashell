@@ -13,6 +13,8 @@ final class ServiceProvider: NSObject {
     private let notesStore: NotesStore
     private let dropper: StashDropper
     private let panel: PanelController
+    /// Something was stashed from the Services menu.
+    var onStashed: (() -> Void)?
 
     init(store: StashStore, notesStore: NotesStore, dropper: StashDropper, panel: PanelController) {
         self.store = store
@@ -29,7 +31,9 @@ final class ServiceProvider: NSObject {
             error.pointee = "Seashell has no \(SeashellFolders.defaultShelfName) shelf to stash into." as NSString
             return
         }
-        if !dropper.stash(pasteboard, into: main.url) {
+        if dropper.stash(pasteboard, into: main.url) {
+            onStashed?()
+        } else {
             error.pointee = "Seashell couldn’t stash what was selected." as NSString
         }
     }

@@ -43,7 +43,9 @@ enum Seal {
 /// The shell on a panel's edge, which reacts to what happens on its shelf:
 /// it catches a drop, leans toward a drag from another app, shakes its head
 /// when ⌘Z has nothing to take back, holds a pearl while something new has
-/// arrived (StashStore's arrivals), and breathes while Read Aloud reads. Only the shell moves as a whole, never its
+/// arrived (StashStore's arrivals), and breathes while Read Aloud reads.
+/// Pressed and held, it's held to your ear: you hear the sea, and it tips and
+/// sways with the waves until you let go. Only the shell moves as a whole, never its
 /// wind curls on their own: those belong to the easter egg. With Reduce Motion
 /// on it stays still; the pearl still shows.
 @MainActor
@@ -91,6 +93,9 @@ final class SealView: NSView {
     private weak var target: AnyObject?
     private let action: Selector?
     private var isLeaning = false
+    /// Pressed long enough to be listening to, rather than clicked.
+    private var holding: Task<Void, Never>?
+    private var isListening = false
     /// Its tooltip without what's new.
     private let baseToolTip: String?
 
@@ -154,6 +159,12 @@ final class SealView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard action != nil else { return super.mouseDown(with: event) }
         setPressed(true)
+        holding?.cancel()
+        holding = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(0.5))
+            guard !Task.isCancelled else { return }
+            self?.listen(true)
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -163,8 +174,57 @@ final class SealView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         guard action != nil else { return super.mouseUp(with: event) }
+        holding?.cancel()
         setPressed(false)
+        if isListening { return listen(false) }
         if bounds.contains(convert(event.locationInWindow, from: nil)) { perform() }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        if isListening { listen(false) }
+    }
+
+    /// Held to your ear: the sea (Sounds), and the shell tips toward you and
+    /// sways slowly, a wave every four seconds; let go, and both ebb away.
+    private func listen(_ on: Bool) {
+        guard on != isListening else { return }
+        isListening = on
+        Sounds.listen(on)
+        if on { setPressed(false) }
+        guard !Self.reduceMotion else { return }
+        let tilt: CGFloat = 0.12
+        if on {
+            let tip = CABasicAnimation(keyPath: "transform.rotation.z")
+            tip.fromValue = 0
+            tip.toValue = tilt
+            tip.duration = 0.35
+            tip.isAdditive = true
+            tip.fillMode = .forwards
+            tip.isRemovedOnCompletion = false
+            tip.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0.7, 0.4, 1)
+            shell.add(tip, forKey: "listening")
+            let sway = CABasicAnimation(keyPath: "transform.rotation.z")
+            sway.fromValue = 0
+            sway.toValue = 0.06
+            sway.duration = 2
+            sway.autoreverses = true
+            sway.repeatCount = .infinity
+            sway.isAdditive = true
+            sway.beginTime = CACurrentMediaTime() + 0.35
+            sway.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            shell.add(sway, forKey: "swaying")
+        } else {
+            shell.removeAnimation(forKey: "listening")
+            shell.removeAnimation(forKey: "swaying")
+            let back = CABasicAnimation(keyPath: "transform.rotation.z")
+            back.fromValue = tilt
+            back.toValue = 0
+            back.duration = 0.4
+            back.isAdditive = true
+            back.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0.7, 0.4, 1)
+            shell.add(back, forKey: "listened")
+        }
     }
 
     /// Dimmed while pressed, as a picture button is.
@@ -202,7 +262,10 @@ final class SealView: NSView {
 
     /// The shells in `window` (where a drop landed, or ⌘Z was pressed) react.
     static func react(_ reaction: Reaction, in window: NSWindow?) {
-        if reaction == .catchDrop { Sounds.play(.landed) }
+        if reaction == .catchDrop {
+            Sounds.play(.landed)
+            Haptics.tap(.landed)
+        }
         guard let window else { return }
         all.allObjects.filter { $0.window === window }.forEach { $0.play(reaction) }
     }

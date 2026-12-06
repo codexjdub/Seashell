@@ -22,6 +22,8 @@ final class FloatingShelf {
     /// Where the menu bar icon is on screen, if it's showing: after a drop
     /// the shelf flies into it.
     var iconFrame: (() -> NSRect?)?
+    /// The shelf has flown into the menu bar icon.
+    var onLanded: (() -> Void)?
     private let zones = NSStackView()
     /// Stays put while the pages change, so it keeps the drag that's over it
     /// and doesn't flip again until you move off it and back.
@@ -119,7 +121,7 @@ final class FloatingShelf {
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled, let self, panel.isVisible else { return }
-            Flight.shrink(panel, into: icon, background: (backgroundFrame, .hudWindow, 14))
+            Flight.shrink(panel, into: icon, background: (backgroundFrame, .hudWindow, 14)) { [weak self] in self?.onLanded?() }
             Log.info("Floating shelf flew into the menu bar icon")
         }
     }
