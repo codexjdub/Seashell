@@ -30,7 +30,8 @@ import SeashellCore
 ///   roses on an anniversary, ...), most of which do something when clicked.
 ///   On a birthday and at Lunar New Year it celebrates each time the panel
 ///   opens. A black cat on Friday the 13th; a nightcap and sleepy eyes late
-///   at night.
+///   at night. In deep winter snow falls as the panel opens, if it has been
+///   closed a while (`NotesSnow`), and it bats one of the flakes away.
 ///
 /// Drawn in code from the mock-up's shapes, on a 120 × 76 grid drawn with y
 /// down and flipped to Core Animation's y up. Each part that moves (tail, body,
@@ -809,6 +810,9 @@ final class NotesCat: NSView {
         celebrate()
     }
 
+    /// Snow season (`CatLook`): the panel shows snow on the header (`NotesSnow`).
+    var snows: Bool { today.snows }
+
     /// What it has on, for the date and time now.
     private func updateLook() {
         today = CatLook.on(.now)
@@ -904,6 +908,76 @@ final class NotesCat: NSView {
         animate(0.4) { fuzz.opacity = 0 }
         showHappy(for: 1.5)
         hop()
+    }
+
+    /// The panel's flurry started (`NotesSnow`): one flake drifts down in
+    /// front of it, past its face to where its paw reaches. It watches the
+    /// flake come, bats it away over its back, and is pleased. Not while it
+    /// celebrates, which has a show of its own.
+    func batAtSnowflake() {
+        guard isRunning, today.snows, !today.celebrates, !Self.reduceMotion else { return }
+        run("snowflake") { cat in
+            guard await cat.pause(0.7) else { return }
+            await cat.watchAndBat()
+        }
+    }
+
+    private func watchAndBat() async {
+        let fall: Double = 1.9, flight: Double = 0.75
+        // From the panel's top edge, swaying less as it nears the paw.
+        let from = CGPoint(x: 76, y: -16), to = CGPoint(x: 58, y: 57)
+        func falling(_ t: CGFloat) -> CGPoint {
+            CGPoint(x: from.x + (to.x - from.x) * t + sin(t * .pi * 2.2) * 7 * (1 - t), y: from.y + (to.y - from.y) * t)
+        }
+        let light = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
+        let flake = NotesSnow.flake(radius: 2.6, light: light, halo: 1.2)
+        let down = CAKeyframeAnimation(keyPath: "position")
+        down.values = (0...24).map { NSValue(point: CatPen.point(falling(CGFloat($0) / 24).x, falling(CGFloat($0) / 24).y)) }
+        down.duration = fall
+        down.calculationMode = .cubic
+        instantly {
+            flake.position = CatPen.point(to.x, to.y)
+            fx.addSublayer(flake)
+        }
+        flake.add(down, forKey: "fall")
+        doing.insert(.hunting)
+        updatePose(animated: true)
+        updateLoops()
+        // Its eyes follow it down; the paw goes up to meet it.
+        let looks = 6
+        for step in 1...looks {
+            let spot = falling(CGFloat(step) / CGFloat(looks))
+            look(toward: spot)
+            let wait = fall / Double(looks) - (step == looks ? 0.2 : 0)
+            guard await pause(wait) else { return }
+        }
+        movePaw(.bat)
+        guard await pause(0.2) else { return }
+        // Knocked up over its back, falling away as it fades.
+        let knocked = CAKeyframeAnimation(keyPath: "position")
+        knocked.values = (0...18).map { step in
+            let t = CGFloat(step) / 18 * CGFloat(flight)
+            return NSValue(point: CatPen.point(to.x + 55 * t, to.y - 110 * t + 75 * t * t))
+        }
+        knocked.duration = flight
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [1, 1, 0]
+        fade.keyTimes = [0, 0.6, 1]
+        let away = CAAnimationGroup()
+        away.animations = [knocked, fade]
+        away.duration = flight
+        instantly { flake.opacity = 0 }
+        flake.add(away, forKey: "away")
+        fling(4, from: (to.x, to.y), spread: 3, speed: 26, colors: [0xFFFFFF], size: CGSize(width: 1.5, height: 1.5),
+              life: 0.5, gravity: 60)
+        doing.remove(.hunting)
+        updatePose(animated: true)
+        updateLoops()
+        gaze = .zero
+        updateGaze(animated: true)
+        showHappy(for: 0.9)
+        guard await pause(flight + 0.1) else { return }
+        instantly { flake.removeFromSuperlayer() }
     }
 
     /// Changes layers at once, without implicit animation.
@@ -1356,6 +1430,18 @@ final class NotesCat: NSView {
         let dx = point.x - center.x, dy = point.y - center.y
         let distance = max(hypot(dx, dy), 1)
         let reach = min(1, distance / 120)
+        gaze = CGPoint(x: dx / distance * 2 * reach, y: dy / distance * 1.6 * reach)
+        updateGaze(animated: true)
+    }
+
+    /// Looks toward `point` on the drawing's grid (y down), as far as its
+    /// eyes go when it's a little way off.
+    private func look(toward point: CGPoint) {
+        guard let eye = openEyes.first else { return }
+        let target = CatPen.point(point.x, point.y)
+        let dx = target.x - eye.position.x, dy = target.y - eye.position.y
+        let distance = max(hypot(dx, dy), 1)
+        let reach = min(1, distance / 30)
         gaze = CGPoint(x: dx / distance * 2 * reach, y: dy / distance * 1.6 * reach)
         updateGaze(animated: true)
     }

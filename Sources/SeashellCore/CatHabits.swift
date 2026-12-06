@@ -44,7 +44,7 @@ public struct ArrivalBurst: Sendable {
 }
 
 /// What the cat has on, by the Mac's date and time: something for the month,
-/// something for a special day, and a nightcap late at night.
+/// something for a special day, a nightcap late at night, and snow in winter.
 public struct CatLook: Sendable, Equatable {
     /// All month long.
     public enum Month: Sendable, Equatable {
@@ -89,11 +89,15 @@ public struct CatLook: Sendable, Equatable {
     public var day: Day?
     /// Midnight to five in the morning.
     public var isLateNight: Bool
+    /// Deep winter where the Mac is: December and January, or June and July
+    /// south of the equator. Snow falls on the Notes header (`NotesSnow`).
+    public var snows: Bool
 
-    public init(month: Month? = nil, day: Day? = nil, isLateNight: Bool = false) {
+    public init(month: Month? = nil, day: Day? = nil, isLateNight: Bool = false, snows: Bool = false) {
         self.month = month
         self.day = day
         self.isLateNight = isLateNight
+        self.snows = snows
     }
 
     /// Late at night, unless the day already gives it a hat (Santa's, a party
@@ -107,12 +111,15 @@ public struct CatLook: Sendable, Equatable {
 
     public static let lateNightEndsAt = 5
 
-    public static func on(_ date: Date, in timeZone: TimeZone = .current) -> CatLook {
+    /// `southern`: the Mac is south of the equator, by its Region (`isSouthern`).
+    public static func on(_ date: Date, in timeZone: TimeZone = .current,
+                          southern: Bool = isSouthern(Locale.current.region)) -> CatLook {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let parts = calendar.dateComponents([.month, .day, .hour, .weekday], from: date)
         let (month, day) = (parts.month ?? 0, parts.day ?? 0)
-        var look = CatLook(isLateNight: (parts.hour ?? 12) < lateNightEndsAt)
+        let winter: Set<Int> = southern ? [6, 7] : [12, 1]
+        var look = CatLook(isLateNight: (parts.hour ?? 12) < lateNightEndsAt, snows: winter.contains(month))
         look.month = switch month {
         case 12: .santa
         case 10 where day != 31: .pumpkin
@@ -136,6 +143,19 @@ public struct CatLook: Sendable, Equatable {
         }
         return look
     }
+
+    /// Whether a Region (System Settings, Language & Region) is a country or
+    /// territory wholly or mostly south of the equator, where the snow comes
+    /// in June and July. No Region counts as north.
+    public static func isSouthern(_ region: Locale.Region?) -> Bool {
+        region.map { southernRegions.contains($0.identifier) } ?? false
+    }
+
+    private static let southernRegions: Set<String> = [
+        "AO", "AQ", "AR", "AS", "AU", "BI", "BO", "BR", "BV", "BW", "CC", "CD", "CK", "CL", "CX", "FJ", "FK", "GS", "HM",
+        "ID", "IO", "KM", "LS", "MG", "MU", "MW", "MZ", "NA", "NC", "NF", "NR", "NU", "NZ", "PE", "PF", "PG", "PN", "PY",
+        "RE", "RW", "SB", "SC", "SH", "SZ", "TF", "TK", "TL", "TO", "TV", "TZ", "UY", "VU", "WF", "WS", "YT", "ZA", "ZM", "ZW",
+    ]
 
     /// When late night next ends (five in the morning), if it's late at night now.
     public static func lateNightEnds(after date: Date, in timeZone: TimeZone = .current) -> Date? {

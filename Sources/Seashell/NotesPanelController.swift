@@ -109,6 +109,9 @@ final class NotesPanelController: NSViewController {
     private var listWidth: NSLayoutConstraint?
     /// Lying on the header, right of "Notes", if Settings shows it.
     private let cat = NotesCat()
+    /// In snow season, snow over the header, behind everything else, while
+    /// the cat is there: a flurry as the panel opens after an hour closed.
+    private let snow = NotesSnow()
 
     /// Something happened on the shelves that the cat reacts to.
     func catReact(_ reaction: NotesCat.Reaction) {
@@ -192,7 +195,7 @@ final class NotesPanelController: NSViewController {
 
         editor.textView.onTick = { [weak self] allDone in self?.cat.react(.ticked(allDone: allDone)) }
 
-        for subview in [header, listScroll, divider, editorScroll, placeholder, cat] {
+        for subview in [snow, header, listScroll, divider, editorScroll, placeholder, cat] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(subview)
         }
@@ -228,6 +231,14 @@ final class NotesPanelController: NSViewController {
         self.catTrailing = catTrailing
         catSize = [cat.heightAnchor.constraint(equalToConstant: 0), cat.widthAnchor.constraint(equalToConstant: 0)]
         NSLayoutConstraint.activate(catSize + [catTrailing, cat.bottomAnchor.constraint(equalTo: listScroll.topAnchor, constant: 1)])
+        // From the panel's top edge, which cuts the flakes off, down to the
+        // list's top, where they settle.
+        NSLayoutConstraint.activate([
+            snow.topAnchor.constraint(equalTo: root.topAnchor, constant: -PanelController.cardInset),
+            snow.bottomAnchor.constraint(equalTo: listScroll.topAnchor),
+            snow.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            snow.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+        ])
         view = root
         observeChanges { [weak self] in self?.refresh() }
         observeChanges { [weak self] in self?.applyTextSize() }
@@ -245,7 +256,10 @@ final class NotesPanelController: NSViewController {
         let wanted = AppSettings.shared.showsNotesCat
         let fits = header.map { cat.frame.minX >= $0.frame.maxX + 8 } ?? true
         let hide = !(wanted && fits)
-        if cat.isHidden != hide { cat.isHidden = hide }
+        if cat.isHidden != hide {
+            cat.isHidden = hide
+            if hide { snow.clear() }
+        }
     }
 
     /// Re-sizes text, rows and the list. Reads the text size, so it runs again when that changes.
@@ -280,12 +294,18 @@ final class NotesPanelController: NSViewController {
         }
         updatePlaceholder(appearing: true)
         cat.shown()
+        if cat.snows, !cat.isHidden {
+            if snow.opened() { cat.batAtSnowflake() }
+        } else {
+            snow.clear()
+        }
     }
 
     /// Closing the panel (or quitting) leaves the note: saved, renamed, or trashed if empty.
     func willHide() {
         leaveCurrent()
         cat.hidden()
+        snow.closed()
     }
 
     // MARK: Following the store

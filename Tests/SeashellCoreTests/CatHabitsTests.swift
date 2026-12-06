@@ -76,8 +76,8 @@ struct CatLookTests {
         return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
     }
 
-    private func look(_ month: Int, _ day: Int, in year: Int = 2026, hour: Int = 12) -> CatLook {
-        CatLook.on(date(month, day, in: year, hour: hour), in: utc)
+    private func look(_ month: Int, _ day: Int, in year: Int = 2026, hour: Int = 12, southern: Bool = false) -> CatLook {
+        CatLook.on(date(month, day, in: year, hour: hour), in: utc, southern: southern)
     }
 
     @Test func santaThroughDecember() {
@@ -115,8 +115,8 @@ struct CatLookTests {
     }
 
     @Test func christmasAndNewYearsEveKeepTheSantaHat() {
-        #expect(look(12, 25) == CatLook(month: .santa, day: .christmas))
-        #expect(look(12, 31) == CatLook(month: .santa, day: .newYearsEve))
+        #expect(look(12, 25) == CatLook(month: .santa, day: .christmas, snows: true))
+        #expect(look(12, 31) == CatLook(month: .santa, day: .newYearsEve, snows: true))
     }
 
     @Test func lunarNewYearFromTheChineseCalendar() {
@@ -159,6 +159,26 @@ struct CatLookTests {
         #expect(look(2, 17, in: 2026).celebrates)
         #expect(!look(1, 1).celebrates)
         #expect(!look(6, 15).celebrates)
+    }
+
+    @Test func snowsInDecemberAndJanuaryInTheNorth() {
+        for month in [12, 1] { #expect(look(month, 10).snows) }
+        for month in [2, 3, 6, 7, 11] { #expect(!look(month, 10).snows) }
+        #expect(look(12, 1, hour: 0).snows)
+        #expect(!look(11, 30, hour: 23).snows)
+        #expect(look(1, 31, hour: 23).snows)
+        #expect(!look(2, 1, hour: 0).snows)
+    }
+
+    @Test func snowsInJuneAndJulyInTheSouth() {
+        for month in [6, 7] { #expect(look(month, 10, southern: true).snows) }
+        for month in [12, 1, 5, 8] { #expect(!look(month, 10, southern: true).snows) }
+    }
+
+    @Test func southByTheMacsRegion() {
+        for code in ["AU", "NZ", "AR", "CL", "ZA", "BR", "UY"] { #expect(CatLook.isSouthern(Locale.Region(code))) }
+        for code in ["US", "GB", "JP", "CN", "DE", "CA", "IN", "SG"] { #expect(!CatLook.isSouthern(Locale.Region(code))) }
+        #expect(!CatLook.isSouthern(nil))
     }
 
     @Test func lateNightEndsAtFive() {
