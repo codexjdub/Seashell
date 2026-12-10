@@ -2,26 +2,57 @@ import Foundation
 import Testing
 @testable import SeashellCore
 
-/// The slow copies take half a second or more: with the whole suite running
-/// at once, a watch's first look can come late.
+/// The slow copies here go a step at a time as the watch sees them, rather
+/// than by the clock: on a busy Mac (the whole suite running at once, say) a
+/// watch's first look can come late, after a copy timed to take half a
+/// second is over. A watch that never looks still fails, once `wait` gives up.
 struct CopyWatchTests {
     let folder = TestFolder()
 
     /// What a watch said, in order.
     final class Heard: @unchecked Sendable {
-        private let lock = NSLock()
+        private let condition = NSCondition()
         private var events: [CopyEvent] = []
-        var all: [CopyEvent] { lock.withLock { events } }
-        func add(_ event: CopyEvent) { lock.withLock { events.append(event) } }
+        var all: [CopyEvent] { condition.withLock { events } }
+
+        func add(_ event: CopyEvent) {
+            condition.withLock {
+                events.append(event)
+                condition.broadcast()
+            }
+        }
+
+        /// Waits until the watch has said something that `matches`, however
+        /// late it runs; false if it hasn't after `timeout` seconds.
+        @discardableResult
+        func wait(timeout: TimeInterval = 10, until matches: (CopyEvent) -> Bool) -> Bool {
+            let deadline = Date(timeIntervalSinceNow: timeout)
+            return condition.withLock {
+                while !events.contains(where: matches) {
+                    guard condition.wait(until: deadline) else { return events.contains(where: matches) }
+                }
+                return true
+            }
+        }
+
+        /// Waits until the watch has started.
+        @discardableResult
+        func waitForStart() -> Bool {
+            wait { if case .started = $0 { true } else { false } }
+        }
     }
 
-    /// Writes `chunks` of 1000 bytes to `staging`, `pause` apart, then moves it to `destination`.
-    static func slowCopy(to staging: URL, then destination: URL, chunks: Int, pause: TimeInterval) throws {
+    /// Writes `chunks` of 1000 bytes to `staging`, then moves it to
+    /// `destination`: once the watch has started, each chunk after it has
+    /// seen the one before.
+    static func slowCopy(to staging: URL, then destination: URL, chunks: Int, heard: Heard) throws {
         FileManager.default.createFile(atPath: staging.path(percentEncoded: false), contents: nil)
+        heard.waitForStart()
         let handle = try FileHandle(forWritingTo: staging)
-        for _ in 0..<chunks {
+        for chunk in 1...chunks {
             try handle.write(contentsOf: Data(repeating: 7, count: 1000))
-            Thread.sleep(forTimeInterval: pause)
+            let written = Int64(chunk * 1000)
+            heard.wait { if case .progressed(_, let copied) = $0 { copied >= written } else { false } }
         }
         try handle.close()
         try FileManager.default.moveItem(at: staging, to: destination)
@@ -46,7 +77,7 @@ struct CopyWatchTests {
         let staging = shelf.appending(path: ".staging")
         try CopyWatch(after: 0.05, every: 0.03).run(source, to: staging, as: "big.bin", in: shelf,
                                                     total: nil, report: heard.add) {
-            try Self.slowCopy(to: staging, then: shelf.appending(path: "big.bin"), chunks: 4, pause: 0.15)
+            try Self.slowCopy(to: staging, then: shelf.appending(path: "big.bin"), chunks: 4, heard: heard)
         }
         let events = heard.all
         guard case .started(let copy) = events.first else { Issue.record("didn't start: \(events)"); return }
@@ -65,7 +96,7 @@ struct CopyWatchTests {
         let staging = shelf.appending(path: ".staging")
         try CopyWatch(after: 0.02, every: 0.02).run(source, to: staging, as: "big.bin", in: shelf,
                                                     total: 2000, report: heard.add) {
-            try Self.slowCopy(to: staging, then: shelf.appending(path: "big.bin"), chunks: 2, pause: 0.25)
+            try Self.slowCopy(to: staging, then: shelf.appending(path: "big.bin"), chunks: 2, heard: heard)
         }
         guard case .started(let copy) = heard.all.first else { Issue.record("didn't start"); return }
         #expect(copy.total == 2000)
@@ -78,7 +109,7 @@ struct CopyWatchTests {
         #expect(throws: FileMoverError.copyMismatch("a.txt")) {
             try CopyWatch(after: 0.02, every: 0.02).run(source, to: shelf.appending(path: ".staging"), as: "a.txt", in: shelf,
                                                         total: nil, report: heard.add) {
-                Thread.sleep(forTimeInterval: 0.5)
+                heard.waitForStart()
                 throw FileMoverError.copyMismatch("a.txt")
             }
         }
@@ -135,7 +166,11 @@ struct IncomingCopiesTests {
         #expect(copies.copies(into: "Main").map(\.isDone) == [true])
         #expect(copies.copies(into: "Main").first?.fraction == 1)
         #expect(copies.fraction == nil, "nothing still copying")
-        try await Task.sleep(for: .milliseconds(200))
+        // Gone after its moment, however late a busy Mac gets round to it.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !copies.copies.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(copies.copies.isEmpty)
     }
 
