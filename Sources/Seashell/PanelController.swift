@@ -403,6 +403,14 @@ final class PanelController: NSObject, NSWindowDelegate {
         notes.focusEditor()
     }
 
+    /// Opens on a new note, ready to type.
+    func newNote(reason: String) {
+        open(reason: reason)
+        // Pinned open while you typed in another app, it doesn't have the keyboard yet.
+        panel.makeKey()
+        notes.newNote()
+    }
+
     /// Opens on `note`, with the keyboard at its end, e.g. one New Seashell Note just made.
     func open(note: Note, reason: String) {
         open(reason: reason)

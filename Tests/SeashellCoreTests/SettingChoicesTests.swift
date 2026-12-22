@@ -17,6 +17,17 @@ struct SettingChoicesTests {
         #expect(PanelShortcut.allCases.map(\.name) == ["⌃⌥S", "⌃⌥⌘S", "⌃⌥Z", "Off"])
     }
 
+    @Test func newNoteShortcuts() {
+        #expect(NewNoteShortcut.standard == .controlOptionN)
+        #expect(NewNoteShortcut.off.key == nil)
+        #expect(NewNoteShortcut.off.letter == nil)
+        #expect(NewNoteShortcut.controlOptionN.key?.code == 45)
+        #expect(NewNoteShortcut.controlOptionCommandN.key?.modifiers == UInt32(0x1000 | 0x0800 | 0x0100))
+        #expect(NewNoteShortcut.allCases.map(\.name) == ["⌃⌥N", "⌃⌥⌘N", "Off"])
+        // Neither can clash with one that opens the panel.
+        #expect(!PanelShortcut.allCases.compactMap(\.key?.code).contains(45))
+    }
+
     @Test func largeFileLimits() {
         #expect(LargeFileLimit.allCases.map(\.bytes) == [500_000_000, 1_000_000_000, 5_000_000_000, nil])
     }

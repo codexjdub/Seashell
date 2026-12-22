@@ -4,8 +4,8 @@ import Foundation
 /// words after the title, and how many of its to-dos are done.
 public struct NoteGlance: Equatable, Sendable {
     /// The lines after the title, joined with commas, without blank lines or
-    /// Markdown marks (list markers, to-do boxes, `#`, `**`…). Only as long as
-    /// a row could show: the row cuts it short with "…".
+    /// Markdown marks (list markers, to-do boxes, `#`, `**`, a code block's
+    /// ```` ``` ````…). Only as long as a row could show: the row cuts it short with "…".
     public let peek: String
     public let done: Int
     public let total: Int
@@ -23,10 +23,14 @@ public struct NoteGlance: Equatable, Sendable {
     private static func peek(of text: NSString) -> String {
         guard let title = SoftMarkdown.titleLine(in: text) else { return "" }
         var peek = ""
+        let code = CodeBlocks(in: text)
         let rest = NSRange(location: NSMaxRange(title), length: text.length - NSMaxRange(title))
-        text.enumerateSubstrings(in: rest, options: .byLines) { line, _, _, stop in
+        text.enumerateSubstrings(in: rest, options: .byLines) { line, range, _, stop in
             guard let line else { return }
-            let words = withoutMarks(line).trimmingCharacters(in: .whitespaces)
+            let block = code.block(at: range.location)
+            if let block, CodeBlocks.isFence(range, of: block) { return }
+            // Code is as typed.
+            let words = (block == nil ? withoutMarks(line) : line).trimmingCharacters(in: .whitespaces)
             guard !words.isEmpty else { return }
             if let last = peek.last {
                 // A line that ends a sentence or a clause needs no comma after it.

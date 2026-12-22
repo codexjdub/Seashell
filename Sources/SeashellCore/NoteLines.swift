@@ -103,14 +103,29 @@ public enum MarkdownList {
                     delimiter: group(4) ?? "", textStart: NSMaxRange(match.range))
     }
 
+    /// Whether `line`, one line on its own, is a list item.
+    static func isItem(_ line: String) -> Bool {
+        pattern.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) != nil
+    }
+
+    /// The indentation and the digits of `line`, one line on its own, if it's a numbered item.
+    static func number(of line: String) -> (indent: String, digits: NSRange)? {
+        let ns = line as NSString
+        guard let match = pattern.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+              match.range(at: 3).location != NSNotFound else { return nil }
+        return (ns.substring(with: match.range(at: 1)), match.range(at: 3))
+    }
+
     /// Return on a list item starts the next one: the same bullet, the next
     /// number, or a new box for a to-do. On an empty item it moves the item out
     /// a level, or ends the list if it isn't indented. Nil when Return should
-    /// simply break the line.
+    /// simply break the line, as in a code block.
     public static func newline(in text: String, selection: NSRange) -> NoteEdit? {
         let ns = text as NSString
         guard selection.length == 0, let item = item(at: selection.location, in: ns) else { return nil }
-        let todo = Checklist.item(at: selection.location, in: text)
+        let code = CodeBlocks(in: ns)
+        guard code.block(at: selection.location) == nil else { return nil }
+        let todo = Checklist.item(at: selection.location, in: text, code: code)
         let textStart = todo?.textStart ?? item.textStart
         guard selection.location >= textStart else { return nil }
 
@@ -191,18 +206,13 @@ public enum MarkdownList {
     /// `lines` in their new order, each numbered item taking the number of the
     /// one in its place in `before` (the same lines, in the old order) at its indent.
     private static func keepingNumbers(_ lines: [String], from before: [String]) -> [String] {
-        func numbered(_ line: String) -> (indent: String, digits: NSRange)? {
-            guard let match = pattern.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)),
-                  match.range(at: 3).location != NSNotFound else { return nil }
-            return ((line as NSString).substring(with: match.range(at: 1)), match.range(at: 3))
-        }
         var numbers: [String: [String]] = [:]
         for line in before {
-            if let item = numbered(line) { numbers[item.indent, default: []].append((line as NSString).substring(with: item.digits)) }
+            if let item = number(of: line) { numbers[item.indent, default: []].append((line as NSString).substring(with: item.digits)) }
         }
         var taken: [String: Int] = [:]
         return lines.map { line in
-            guard let item = numbered(line), let all = numbers[item.indent] else { return line }
+            guard let item = number(of: line), let all = numbers[item.indent] else { return line }
             let index = taken[item.indent, default: 0]
             taken[item.indent] = index + 1
             return index < all.count ? (line as NSString).replacingCharacters(in: item.digits, with: all[index]) : line

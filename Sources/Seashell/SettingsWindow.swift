@@ -20,6 +20,7 @@ final class SettingsWindow: NSObject {
     private let stackCheckbox = NSButton(checkboxWithTitle: "Keep them together in a stack", target: nil, action: nil)
     private let ignoredApps = IgnoredAppsView()
     private let shortcutPopup = NSPopUpButton()
+    private let newNotePopup = NSPopUpButton()
     private let folderPath = NSTextField(labelWithString: "")
 
     /// The pull-down panel's frame and level while it's open, so Settings
@@ -97,6 +98,11 @@ final class SettingsWindow: NSObject {
         AppSettings.shared.panelShortcut = shortcut
     }
 
+    @objc private func newNoteShortcutChosen(_ sender: NSPopUpButton) {
+        guard let shortcut = Self.chosen(NewNoteShortcut.self, in: sender) else { return }
+        AppSettings.shared.newNoteShortcut = shortcut
+    }
+
     /// Turned on with sounds on, the cat meows, so you hear its sounds are now the cat's.
     @objc private func catToggled(_ sender: NSButton) {
         AppSettings.shared.showsNotesCat = sender.state == .on
@@ -156,6 +162,7 @@ final class SettingsWindow: NSObject {
         Self.select(settings.largeFileLimit, in: largeFilePopup)
         Self.select(settings.shakeSensitivity, in: shakePopup)
         Self.select(settings.panelShortcut, in: shortcutPopup)
+        Self.select(settings.newNoteShortcut, in: newNotePopup)
         pullDownCheckbox.state = settings.opensOnPullDown ? .on : .off
         catCheckbox.state = settings.showsNotesCat ? .on : .off
         soundsCheckbox.state = settings.playsSounds ? .on : .off
@@ -182,6 +189,7 @@ final class SettingsWindow: NSObject {
         Self.fill(largeFilePopup, with: LargeFileLimit.allCases, name: \.name, target: self, action: #selector(largeFileLimitChosen))
         Self.fill(shakePopup, with: ShakeSensitivity.allCases, name: \.name, target: self, action: #selector(shakeChosen))
         Self.fill(shortcutPopup, with: PanelShortcut.allCases, name: \.name, target: self, action: #selector(shortcutChosen))
+        Self.fill(newNotePopup, with: NewNoteShortcut.allCases, name: \.name, target: self, action: #selector(newNoteShortcutChosen))
         for (checkbox, action) in [(loginCheckbox, #selector(loginToggled)), (pullDownCheckbox, #selector(pullDownToggled)),
                                   (catCheckbox, #selector(catToggled)), (soundsCheckbox, #selector(soundsToggled)),
                                   (stackCheckbox, #selector(stackToggled))] {
@@ -225,6 +233,8 @@ final class SettingsWindow: NSObject {
             [Self.label("Top edge:"), pullDownCheckbox],
             [Self.label("Keyboard shortcut:"), shortcutPopup],
             [empty, Self.note("Opens and closes the panel from any app.")],
+            [Self.label("New note shortcut:"), newNotePopup],
+            [empty, Self.note("Opens the panel on an empty note, from any app.")],
             [Self.label("Notes:"), catCheckbox],
             [empty, Self.note("A grey cat lies on the Notes header and reacts to what you do. Click it to pet it. While it’s there, Seashell’s sounds are the cat’s.")],
             [Self.label("Sounds:"), soundsCheckbox],

@@ -123,6 +123,14 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSWindowDelegate, NSDra
             menu.addItem(shelfItem)
         }
         menu.addItem(.sectionHeader(title: "Notes"))
+        let newNote = item("New Note", #selector(newNote))
+        let newNoteShortcut = AppSettings.shared.newNoteShortcut
+        if let letter = newNoteShortcut.letter {
+            newNote.keyEquivalent = letter
+            newNote.keyEquivalentModifierMask = newNoteShortcut == .controlOptionCommandN ? [.control, .option, .command] : [.control, .option]
+        }
+        newNote.indentationLevel = 1
+        menu.addItem(newNote)
         let notes = item("All Notes", #selector(openNotes))
         notes.badge = NSMenuItemBadge(count: notesStore.notes.count)
         notes.indentationLevel = 1
@@ -162,6 +170,10 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSWindowDelegate, NSDra
 
     @objc private func openNotes() {
         panel.openNotes(reason: "menu: Notes")
+    }
+
+    @objc private func newNote() {
+        panel.newNote(reason: "menu: New Note")
     }
 
     @objc private func toggleIgnoreShakes(_ sender: NSMenuItem) {

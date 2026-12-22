@@ -2,10 +2,11 @@ import Foundation
 
 /// Soft Markdown: how a note's Markdown looks in the editor, while the text
 /// stays exactly as typed. `#` headings show larger, `**bold**` and `__bold__`
-/// semibold, `*italic*` and `_italic_` italic, `` `code` `` monospaced and
-/// `~~text~~` struck through; the marks themselves (and list markers and to-do
-/// boxes) show in grey. Worked out a line at a time, so typing restyles only
-/// the lines it touches. Ranges count UTF-16 units, as NSString does.
+/// semibold, `*italic*` and `_italic_` italic, `` `code` `` monospaced,
+/// `~~text~~` struck through and `==text==` highlighted; `>` lines are quotes;
+/// the marks themselves (and list markers and to-do boxes) show in grey. Worked
+/// out a line at a time, so typing restyles only the lines it touches; only code
+/// blocks (CodeBlocks) span lines. Ranges count UTF-16 units, as NSString does.
 public enum SoftMarkdown {
     public struct Style: OptionSet, Hashable, Sendable {
         public let rawValue: Int
@@ -15,8 +16,10 @@ public enum SoftMarkdown {
         public static let italic = Style(rawValue: 1 << 1)
         public static let code = Style(rawValue: 1 << 2)
         public static let strike = Style(rawValue: 1 << 3)
-        /// A Markdown mark: `#`, `**`, `_`, a backtick, `~~`, a list marker or a to-do's box.
+        /// A Markdown mark: `#`, `**`, `_`, a backtick, `~~`, `==`, `>`, a list marker or a to-do's box.
         public static let mark = Style(rawValue: 1 << 4)
+        /// Under a marker stroke, which covers the `==` on each side too.
+        public static let highlight = Style(rawValue: 1 << 5)
     }
 
     /// Part of a line, and how it looks.
@@ -33,12 +36,16 @@ public enum SoftMarkdown {
     public struct Line: Equatable, Sendable {
         /// 1 to 6 for a `#` heading; nil for any other line.
         public let heading: Int?
+        /// A `>` line.
+        public let isQuote: Bool
         /// The styled parts, in order, from the line's start; plain text has none.
         public let runs: [Run]
     }
 
     // Up to three spaces, then one to six #s, then a space or the end of the line.
     private static let heading = try! NSRegularExpression(pattern: #"^ {0,3}(#{1,6})(?=[ \t]|$)"#)
+    // Up to three spaces, then `>`s, then a space or the end of the line.
+    private static let quote = try! NSRegularExpression(pattern: #"^ {0,3}(>(?:[ \t]?>)*)(?=[ \t]|$)"#)
     // Indentation, then a bullet or a number, then a space; a to-do's box after that.
     private static let listMarker = try! NSRegularExpression(pattern: #"^[ \t]*([-*+]|[0-9]{1,9}[.)])[ \t]"#)
     private static let box = try! NSRegularExpression(pattern: #"^[ \t]*(?:[-*+]|[0-9]{1,9}[.)]) (\[[ xX]\])(?=[ \t]|$)"#)
@@ -50,6 +57,8 @@ public enum SoftMarkdown {
             (#"(?<![\\*])\*\*(?![\s*])(.+?)(?<![\s\\*])\*\*(?!\*)"#, 2, .bold),
             (#"(?<![\p{L}\p{N}\\_])__(?![\s_])(.+?)(?<![\s\\_])__(?![\p{L}\p{N}_])"#, 2, .bold),
             (#"(?<![\\~])~~(?![\s~])(.+?)(?<![\s\\~])~~(?!~)"#, 2, .strike),
+            // Not between a comparison's sides (`a==b && c==d`).
+            (#"(?<![A-Za-z0-9_)\]\\=])==(?![\s=])(.+?)(?<![\s\\=])==(?![A-Za-z0-9_(=])"#, 2, .highlight),
             (#"(?<![\p{L}\p{N}\\*])\*(?![\s*])(.+?)(?<![\s\\*])\*(?![\p{L}\p{N}*])"#, 1, .italic),
             (#"(?<![\p{L}\p{N}\\_])_(?![\s_])(.+?)(?<![\s\\_])_(?![\p{L}\p{N}_])"#, 1, .italic),
         ]
@@ -59,7 +68,7 @@ public enum SoftMarkdown {
     /// How `line` (one line, without its line break) looks.
     public static func line(_ line: String) -> Line {
         let units = Array(line.utf16)
-        guard !units.isEmpty else { return Line(heading: nil, runs: []) }
+        guard !units.isEmpty else { return Line(heading: nil, isQuote: false, runs: []) }
         var styles = [Style](repeating: [], count: units.count)
         // Marks and code, which later marks aren't looked for in.
         var taken = [Bool](repeating: false, count: units.count)
@@ -77,8 +86,13 @@ public enum SoftMarkdown {
         }
 
         var level: Int?
+        var isQuote = false
         if let match = heading.firstMatch(in: line, range: whole) {
             level = match.range(at: 1).length
+            style(match.range(at: 1), .mark)
+            take(match.range)
+        } else if let match = quote.firstMatch(in: line, range: whole) {
+            isQuote = true
             style(match.range(at: 1), .mark)
             take(match.range)
         } else if let match = listMarker.firstMatch(in: line, range: whole) {
@@ -104,7 +118,7 @@ public enum SoftMarkdown {
                 let close = NSRange(location: NSMaxRange(match.range) - length, length: length)
                 style(open, .mark)
                 style(close, .mark)
-                style(match.range(at: 1), look)
+                style(look == .highlight ? match.range : match.range(at: 1), look)
                 take(open)
                 take(close)
             }
@@ -116,7 +130,7 @@ public enum SoftMarkdown {
             if !styles[start].isEmpty { runs.append(Run(range: NSRange(location: start, length: index - start), style: styles[start])) }
             start = index
         }
-        return Line(heading: level, runs: runs)
+        return Line(heading: level, isQuote: isQuote, runs: runs)
     }
 
     /// The title: the first line with more than spaces in it (as NoteNaming

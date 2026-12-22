@@ -5,34 +5,38 @@ import SeashellCore
 /// exactly as typed, with help for lists and to-dos:
 ///
 /// - Soft Markdown: the title (the first line) a step larger and semibold, `#`
-///   headings larger, `**bold**`, `_italic_`, `` `code` `` and `~~struck~~` as
-///   they say, and the marks themselves in grey. Only how it looks.
+///   headings larger, `**bold**`, `_italic_`, `` `code` ``, `~~struck~~` and
+///   `==highlighted==` as they say, a bar beside `>` quotes, code blocks on a
+///   tint (NoteLineFragment), and the marks themselves in grey. Only how it looks.
 /// - Click a to-do's `- [ ]` to tick it; done ones show grey and struck through.
 ///   Over a box, the pointer is a hand and the box lights up faintly.
 /// - Return continues a list (bullets, numbers, to-dos); on an empty item it
 ///   moves out a level or ends the list.
 /// - Tab and ⇧Tab move list lines in and out; ⇧⌘Return makes or unmakes to-dos.
 /// - ⌘Return (Toggle Task, as in Obsidian) ticks the to-do, or gives the line
-///   a box; it and ⇧⌘Return are in the right-click menu's Format submenu too.
+///   a box; it and ⇧⌘Return are in the right-click menu's Format submenu too,
+///   with Move Done to Bottom and Delete Done.
 /// - ⌥↑ and ⌥↓ move the line, or the selected lines, up and down (instead
 ///   of jumping to a paragraph's start or end); numbered items keep counting,
 ///   and the lines glide into place.
 ///
 /// Esc goes to the window (the panel saves and closes) instead of the text
 /// view's usual "suggest completions".
-final class NoteTextView: NSTextView, NSTextStorageDelegate {
+final class NoteTextView: NSTextView, NSTextStorageDelegate, NSTextLayoutManagerDelegate {
     /// A to-do was ticked with a click or ⌘Return: `allDone` if every to-do
     /// in the note is now done, `longList` if they're done and there are
     /// `longList` or more.
     var onTick: ((_ allDone: Bool, _ longList: Bool) -> Void)?
     /// As many to-dos as this or more make a long list, with a bigger finish.
     static let longList = 10
-    /// While a click or ⌘Return ticks or unticks to-dos: the text changes, but nothing was typed.
+    /// While a click or ⌘Return ticks or unticks to-dos, or the Format menu
+    /// moves or deletes done ones: the text changes, but nothing was typed.
     private(set) var isTicking = false
 
     static func make() -> NoteTextView {
         let editor = NoteTextView()
         editor.textStorage?.delegate = editor
+        editor.textLayoutManager?.delegate = editor
         editor.isRichText = false
         editor.allowsUndo = true
         editor.textContainerInset = NSSize(width: 6, height: 8)
@@ -60,23 +64,31 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
 
     /// How each line looks (soft Markdown, the title, done to-dos). Only how it
     /// looks: the file stays plain text. Each change (typing, pasting, undo,
-    /// loading a note) restyles just the lines it touched, once the text has
-    /// taken it in: restyling any earlier (in willProcessEditing) widens the edit
-    /// to the whole line, and the cursor jumps to the line's end after every key.
+    /// loading a note) restyles just the lines it touched, and those of a code
+    /// block it made or broke, once the text has taken it in: restyling any
+    /// earlier (in willProcessEditing) widens the edit to the whole line, and
+    /// the cursor jumps to the line's end after every key.
     nonisolated func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                                  range editedRange: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
-        let lines = (textStorage.string as NSString).lineRange(for: editedRange)
-        MainActor.assumeIsolated { restyle(lines: lines) }
+        MainActor.assumeIsolated { restyle(edited: editedRange, delta: delta) }
     }
 
-    /// Whole `lines` restyled, and, if the change was at or above the title,
-    /// the lines from the top through the next line with words after both:
-    /// the change may have made another line the title, and the one that was
-    /// is then that next line, however many blank lines come between.
-    private func restyle(lines: NSRange) {
+    /// The note's code blocks, as of its last change.
+    private var code = CodeBlocks(in: "")
+
+    /// The lines an edit touched restyled, with any code blocks that came or
+    /// went, and, if it was at or above the title, the lines from the top
+    /// through the next line with words after both: the change may have made
+    /// another line the title, and the one that was is then that next line,
+    /// however many blank lines come between.
+    private func restyle(edited: NSRange, delta: Int) {
         guard let storage = textStorage else { return }
         let text = storage.string as NSString
+        let before = code
+        code = CodeBlocks(in: text)
+        let changed = code.linesToRestyle(in: text, from: before, edited: edited, delta: delta)
+        let lines = changed[0]
         let title = SoftMarkdown.titleLine(in: text)
         var range = lines
         let titleEnd = title.map { NSMaxRange(text.lineRange(for: $0)) } ?? text.length
@@ -86,6 +98,7 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
             range = NSUnionRange(lines, NSRange(location: 0, length: next))
         }
         style(lines: range, title: title)
+        for block in changed.dropFirst() { style(lines: block, title: title) }
     }
 
     /// Every line restyled, as one change to how it looks.
@@ -105,13 +118,17 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         guard let storage = textStorage else { return }
         let text = storage.string as NSString
         let base = baseFont.pointSize
-        text.enumerateSubstrings(in: lines, options: [.byLines, .substringNotRequired]) { _, line, whole, _ in
+        text.enumerateSubstrings(in: lines, options: [.byLines, .substringNotRequired]) { [self] _, line, whole, _ in
+            storage.removeAttribute(.strikethroughStyle, range: whole)
+            storage.removeAttribute(.noteHighlight, range: whole)
+            if let block = code.block(at: line.location) { return styleCode(line, whole, in: block) }
             let look = SoftMarkdown.line(text.substring(with: line))
+            show(look.isQuote ? .quote : nil, behind: whole)
             let isTitle = line == title
             let size = base * (look.heading.map { Self.headingScales[$0 - 1] } ?? (isTitle ? Self.titleScale : 1))
             let strong = look.heading != nil || isTitle
-            storage.addAttributes([.font: Self.font(size: size, bold: strong), .foregroundColor: NSColor.textColor], range: whole)
-            storage.removeAttribute(.strikethroughStyle, range: whole)
+            storage.addAttributes([.font: Self.font(size: size, bold: strong),
+                                   .foregroundColor: look.isQuote ? NSColor.noteQuote : NSColor.textColor], range: whole)
             for run in look.runs {
                 let range = NSRange(location: line.location + run.range.location, length: run.range.length)
                 let style = run.style
@@ -122,13 +139,37 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
                 }
                 if style.contains(.mark) { storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: range) }
                 if style.contains(.strike) { storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range) }
+                if style.contains(.highlight) { storage.addAttribute(.noteHighlight, value: true, range: range) }
             }
         }
         // Done to-dos grey, and their words struck through.
-        for item in Checklist.items(in: storage.string, range: lines) where item.isDone {
+        for item in Checklist.items(in: storage.string, range: lines, code: code) where item.isDone {
             storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: item.line)
             storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: item.words)
         }
+    }
+
+    /// A line of a code block: monospaced, as typed, its ``` in grey.
+    private func styleCode(_ line: NSRange, _ whole: NSRange, in block: NSRange) {
+        let isFence = CodeBlocks.isFence(line, of: block)
+        textStorage?.addAttributes([.font: Self.font(size: baseFont.pointSize, bold: false, code: true),
+                                    .foregroundColor: isFence ? NSColor.secondaryLabelColor : NSColor.textColor], range: whole)
+        show(line.location == block.location ? .codeTop : isFence ? .codeBottom : .code, behind: whole)
+    }
+
+    /// What NoteLineFragment draws behind a whole line, and the room beside its words for it.
+    private func show(_ look: NoteLineLook?, behind line: NSRange) {
+        guard let look else {
+            textStorage?.removeAttribute(.noteLineLook, range: line)
+            textStorage?.removeAttribute(.paragraphStyle, range: line)
+            return
+        }
+        textStorage?.addAttributes([.noteLineLook: look.rawValue, .paragraphStyle: look.paragraphStyle], range: line)
+    }
+
+    nonisolated func textLayoutManager(_ textLayoutManager: NSTextLayoutManager, textLayoutFragmentFor location: any NSTextLocation,
+                                       in textElement: NSTextElement) -> NSTextLayoutFragment {
+        NoteLineFragment(textElement: textElement, range: textElement.elementRange)
     }
 
     /// The system font at `size`, semibold if `bold`; code in the monospaced
@@ -554,13 +595,33 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         apply(Checklist.toggleLines(in: string, selection: selectedRange()))
     }
 
+    /// Done to-dos to the bottom of their lists. One ⌘Z takes it back.
+    @objc func moveDoneToBottom(_ sender: Any?) {
+        tidy(Checklist.moveDoneToBottom(in: string, selection: selectedRange()))
+    }
+
+    /// Done to-dos gone, with what's under them. One ⌘Z brings them back.
+    @objc func deleteDone(_ sender: Any?) {
+        tidy(Checklist.deleteDone(in: string, selection: selectedRange()))
+    }
+
+    private func tidy(_ edit: NoteEdit?) {
+        guard !hasMarkedText(), let edit else { return }
+        breakUndoCoalescing()  // not part of the typing before it
+        keepSelectionThroughUndo(before: selectedRange(), after: edit.selection ?? selectedRange())
+        isTicking = true
+        apply(edit)
+        isTicking = false
+    }
+
     // MARK: Right-click menu
 
     private static let formatPart = NSUserInterfaceItemIdentifier("Seashell.Format")
 
     /// The text view's own menu, with a Format submenu after Paste: Toggle
-    /// Task ⌘↩ and To-do List ⇧⌘↩. A menu bar app has no Format menu of its
-    /// own, so this is where they're shown.
+    /// Task ⌘↩ and To-do List ⇧⌘↩, then Move Done to Bottom and Delete Done,
+    /// each dimmed while there's nothing for it to do. A menu bar app has no
+    /// Format menu of its own, so this is where they're shown.
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let menu = super.menu(for: event) else { return nil }
         // It may be the same menu as last time.
@@ -571,7 +632,12 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         list.keyEquivalentModifierMask = [.command, .shift]
         let format = NSMenuItem(title: "Format", action: nil, keyEquivalent: "")
         format.submenu = NSMenu(title: "Format")
-        for item in [task, list] {
+        let move = NSMenuItem(title: "Move Done to Bottom", action: #selector(moveDoneToBottom(_:)), keyEquivalent: "")
+        move.isEnabled = Checklist.moveDoneToBottom(in: string, selection: selectedRange()) != nil
+        let delete = NSMenuItem(title: "Delete Done", action: #selector(deleteDone(_:)), keyEquivalent: "")
+        delete.isEnabled = Checklist.deleteDone(in: string, selection: selectedRange()) != nil
+        format.submenu?.autoenablesItems = false
+        for item in [task, list, .separator(), move, delete] {
             item.target = self
             format.submenu?.addItem(item)
         }
@@ -584,8 +650,10 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate {
         return menu
     }
 
-    /// Makes the change as typing would: ⌘Z takes it back, and it's saved.
+    /// Makes the change as typing would: ⌘Z takes it back, and it's saved. One
+    /// that changes nothing (⌘Return in a code block) isn't made.
     private func apply(_ edit: NoteEdit) {
+        guard (string as NSString).substring(with: edit.range) != edit.replacement || edit.range.length == 0 else { return }
         guard shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return }
         textStorage?.replaceCharacters(in: edit.range, with: edit.replacement)
         didChangeText()

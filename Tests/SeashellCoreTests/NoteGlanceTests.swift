@@ -15,6 +15,10 @@ struct NoteGlanceTests {
         #expect(NoteGlance(text: text).peek == "Book the ferry, bikes, sunscreen, Day one, 8:40 or 9")
     }
 
+    @Test func peekLeavesOutHighlightAndQuoteMarks() {
+        #expect(NoteGlance(text: "Trip\n> Bring the camera\nBook the ==cabin==").peek == "Bring the camera, Book the cabin")
+    }
+
     @Test func aLineEndingInPunctuationNeedsNoComma() {
         #expect(NoteGlance(text: "Plan\nFerry at 8:40.\nBring bikes!\nLunch by the harbor").peek
             == "Ferry at 8:40. Bring bikes! Lunch by the harbor")

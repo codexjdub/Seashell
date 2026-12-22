@@ -54,6 +54,37 @@ struct SoftMarkdownTests {
         expect("``a ` b``", [("``", .mark), ("a ` b", .code), ("``", .mark)])
     }
 
+    @Test func highlightCoversItsMarksToo() {
+        expect("the ==cabin== now", [("==", [.mark, .highlight]), ("cabin", .highlight), ("==", [.mark, .highlight])])
+        expect("==a **b**==", [("==", [.mark, .highlight]), ("a ", .highlight), ("**", [.mark, .highlight]),
+                               ("b", [.bold, .highlight]), ("**==", [.mark, .highlight])])
+        expect("これは==大事==です", [("==", [.mark, .highlight]), ("大事", .highlight), ("==", [.mark, .highlight])])
+    }
+
+    @Test func comparisonsAreNotHighlights() {
+        #expect(SoftMarkdown.line("if a==b && c==d").runs.isEmpty)
+        #expect(SoftMarkdown.line("f(x)==y || g(x)==z").runs.isEmpty)
+        #expect(SoftMarkdown.line("a == b == c").runs.isEmpty)
+        #expect(SoftMarkdown.line("==========").runs.isEmpty)
+        #expect(SoftMarkdown.line("==open").runs.isEmpty)
+    }
+
+    @Test func quotes() {
+        #expect(SoftMarkdown.line("> Bring the camera").isQuote)
+        #expect(SoftMarkdown.line(">").isQuote)
+        #expect(SoftMarkdown.line("  > > deeper").isQuote)
+        expect("> the **good** one", [(">", .mark), ("**", .mark), ("good", .bold), ("**", .mark)])
+        expect("> > deeper", [("> >", .mark)])
+    }
+
+    @Test func notQuotes() {
+        #expect(!SoftMarkdown.line(">50% off").isQuote)
+        #expect(!SoftMarkdown.line("a > b").isQuote)
+        #expect(!SoftMarkdown.line("    > indented four").isQuote)
+        #expect(!SoftMarkdown.line("plain").isQuote)
+        #expect(SoftMarkdown.line(">_<").runs.isEmpty)
+    }
+
     @Test func nothingIsStyledInsideCode() {
         expect("`**not bold**` but **this**", [("`", .mark), ("**not bold**", .code), ("`", .mark),
                                                ("**", .mark), ("this", .bold), ("**", .mark)])

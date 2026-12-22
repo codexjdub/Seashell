@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var tearOffs: TearOffShelves?
     private var services: ServiceProvider?
     private let panelHotKey = HotKey(id: 1)
+    private let newNoteHotKey = HotKey(id: 2)
     private let settingsWindow = SettingsWindow()
     private let tipsWindow = TipsWindow()
     private var isSecondCopy = false
@@ -119,6 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observeChanges { [panelHotKey] in
             let shortcut = AppSettings.shared.panelShortcut
             panelHotKey.set(shortcut.key) { panel.toggle(reason: "keyboard shortcut \(shortcut.name)") }
+        }
+        observeChanges { [newNoteHotKey] in
+            let shortcut = AppSettings.shared.newNoteShortcut
+            newNoteHotKey.set(shortcut.key) { panel.newNote(reason: "keyboard shortcut \(shortcut.name)") }
         }
         tearOffs.restore()
         noteWindows.restore()

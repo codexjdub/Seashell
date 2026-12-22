@@ -113,3 +113,33 @@ public enum PanelShortcut: String, CaseIterable, Sendable {
         }
     }
 }
+
+/// The keyboard shortcut that opens the panel on a new note from any app.
+public enum NewNoteShortcut: String, CaseIterable, Sendable {
+    case controlOptionN, controlOptionCommandN, off
+
+    public static let standard = NewNoteShortcut.controlOptionN
+
+    public var name: String {
+        switch self {
+        case .controlOptionN: "⌃⌥N"
+        case .controlOptionCommandN: "⌃⌥⌘N"
+        case .off: "Off"
+        }
+    }
+
+    /// The key (a `kVK_ANSI_*` code) and Carbon modifier flags; nil when off.
+    public var key: (code: UInt32, modifiers: UInt32)? {
+        let control: UInt32 = 0x1000, option: UInt32 = 0x0800, command: UInt32 = 0x0100  // controlKey, optionKey, cmdKey
+        switch self {
+        case .controlOptionN: return (45, control | option)  // kVK_ANSI_N
+        case .controlOptionCommandN: return (45, control | option | command)
+        case .off: return nil
+        }
+    }
+
+    /// The letter, for showing the shortcut in a menu.
+    public var letter: String? {
+        self == .off ? nil : "n"
+    }
+}

@@ -17,6 +17,7 @@ final class AppSettings {
         static let opensOnPullDown = "opensOnPullDown"
         static let shakeIgnoredApps = "shakeIgnoredApps"
         static let panelShortcut = "panelShortcut"
+        static let newNoteShortcut = "newNoteShortcut"
         static let showsNotesCat = "showsNotesCat"
         static let playsSounds = "playsSounds"
         static let stacksDrops = "stacksDrops"
@@ -57,6 +58,14 @@ final class AppSettings {
         didSet {
             UserDefaults.standard.set(panelShortcut.rawValue, forKey: Key.panelShortcut)
             Log.info("Keyboard shortcut: \(panelShortcut.name)")
+        }
+    }
+
+    /// Opens the panel on a new note from any app.
+    var newNoteShortcut: NewNoteShortcut {
+        didSet {
+            UserDefaults.standard.set(newNoteShortcut.rawValue, forKey: Key.newNoteShortcut)
+            Log.info("New note shortcut: \(newNoteShortcut.name)")
         }
     }
 
@@ -117,6 +126,7 @@ final class AppSettings {
         opensOnPullDown = UserDefaults.standard.object(forKey: Key.opensOnPullDown) as? Bool ?? true
         shakeIgnoredApps = UserDefaults.standard.stringArray(forKey: Key.shakeIgnoredApps) ?? []
         panelShortcut = Self.load(Key.panelShortcut) ?? .standard
+        newNoteShortcut = Self.load(Key.newNoteShortcut) ?? .standard
         showsNotesCat = UserDefaults.standard.bool(forKey: Key.showsNotesCat)
         playsSounds = UserDefaults.standard.object(forKey: Key.playsSounds) as? Bool ?? true
         stacksDrops = UserDefaults.standard.object(forKey: Key.stacksDrops) as? Bool ?? true
