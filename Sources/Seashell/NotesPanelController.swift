@@ -79,7 +79,7 @@ final class NotesPanelController: NSViewController {
     private var leftOff: [String: LeftOff] = [:]
     private struct LeftOff {
         let selection: NSRange
-        let scroll: NSPoint
+        let place: NoteTextView.Place?
     }
     /// The empty note's tips, and whether the one showing has been seen.
     private var tips = NoteTips()
@@ -496,7 +496,11 @@ final class NotesPanelController: NSViewController {
         do {
             try editor.load(fresh)
             lastNoteName = fresh.url.lastPathComponent
-            if let place = leftOff[fresh.url.lastPathComponent] { show(place) }
+            if let place = leftOff[fresh.url.lastPathComponent] {
+                show(place)
+            } else {
+                editor.textView.scroll(to: nil)  // not wherever the note before was scrolled to
+            }
         } catch {
             // Left as it is: shown blank, leaving it would send it to the Trash.
             lastNoteName = nil
@@ -512,8 +516,7 @@ final class NotesPanelController: NSViewController {
         let length = (textView.string as NSString).length
         let location = min(place.selection.location, length)
         textView.setSelectedRange(NSRange(location: location, length: min(place.selection.length, length - location)))
-        if let layoutManager = textView.textLayoutManager { layoutManager.ensureLayout(for: layoutManager.documentRange) }
-        textView.scroll(place.scroll)
+        textView.scroll(to: place.place)
     }
 
     /// Puts the keyboard in the editor.
@@ -571,7 +574,7 @@ final class NotesPanelController: NSViewController {
             note("empty new note discarded")
         }
         guard let leaving = editor.note else { return true }
-        let place = LeftOff(selection: editor.textView.selectedRange(), scroll: editor.textView.visibleRect.origin)
+        let place = LeftOff(selection: editor.textView.selectedRange(), place: editor.textView.place)
         leftOff[leaving.url.lastPathComponent] = nil
         do {
             if editor.isBlank {

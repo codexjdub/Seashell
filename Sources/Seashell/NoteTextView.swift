@@ -101,11 +101,16 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate, NSTextLayoutManager
         for block in changed.dropFirst() { style(lines: block, title: title) }
     }
 
-    /// Every line restyled, as one change to how it looks.
+    /// Every line restyled.
     private func restyleAll() {
+        restyle(lines: NSRange(location: 0, length: textStorage?.length ?? 0))
+    }
+
+    /// Whole `lines` restyled, as one change to how they look.
+    private func restyle(lines: NSRange) {
         guard let storage = textStorage else { return }
         storage.beginEditing()
-        style(lines: NSRange(location: 0, length: storage.length), title: SoftMarkdown.titleLine(in: storage.string as NSString))
+        style(lines: lines, title: SoftMarkdown.titleLine(in: storage.string as NSString))
         storage.endEditing()
     }
 
@@ -121,6 +126,7 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate, NSTextLayoutManager
         text.enumerateSubstrings(in: lines, options: [.byLines, .substringNotRequired]) { [self] _, line, whole, _ in
             storage.removeAttribute(.strikethroughStyle, range: whole)
             storage.removeAttribute(.noteHighlight, range: whole)
+            storage.removeAttribute(.noteStriking, range: whole)
             if let block = code.block(at: line.location) { return styleCode(line, whole, in: block) }
             let look = SoftMarkdown.line(text.substring(with: line))
             show(look.isQuote ? .quote : nil, behind: whole)
@@ -243,6 +249,8 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate, NSTextLayoutManager
         }
         guard !path.isEmpty else { return }
         storage.removeAttribute(.strikethroughStyle, range: item.words)
+        let sweep = UUID()
+        storage.addAttribute(.noteStriking, value: sweep, range: item.words)
         let stroke = CAShapeLayer()
         stroke.frame = layer.bounds
         stroke.path = path
@@ -262,12 +270,24 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate, NSTextLayoutManager
         CATransaction.setCompletionBlock { [weak self] in
             MainActor.assumeIsolated {
                 stroke.removeFromSuperlayer()
-                // The text's own line, wherever the to-dos are by now.
-                self?.restyleAll()
+                self?.endStrike(sweep)
             }
         }
         stroke.add(draw, forKey: "draw")
         CATransaction.commit()
+    }
+
+    /// The text's own line takes over from `sweep`, wherever its words are by
+    /// now (nowhere, if an edit has restyled their line already). Just their
+    /// lines: restyling all of a long note shows as a hitch, once for each
+    /// to-do ticked.
+    private func endStrike(_ sweep: UUID) {
+        guard let storage = textStorage else { return }
+        var struck: [NSRange] = []
+        storage.enumerateAttribute(.noteStriking, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            if value as? UUID == sweep { struck.append(range) }
+        }
+        for words in struck { restyle(lines: (storage.string as NSString).lineRange(for: words)) }
     }
 
     /// The last to-do ticked: three tiny pearls float up from its box; with
@@ -561,6 +581,41 @@ final class NoteTextView: NSTextView, NSTextStorageDelegate, NSTextLayoutManager
         }
         guard !frame.isNull else { return nil }
         return NSRect(x: 0, y: frame.minY + textContainerOrigin.y, width: bounds.width, height: frame.height)
+    }
+
+    // MARK: Its place
+
+    /// Where it's scrolled to: the line at the top, by where it starts, and how
+    /// far below that line's top. Not a height: lines not laid out yet only
+    /// have an estimated one, so the same height can be another place.
+    struct Place {
+        let line: Int
+        let below: CGFloat
+    }
+
+    /// Where it's scrolled to now; nil at the very top.
+    var place: Place? {
+        let top = visibleRect.minY - textContainerOrigin.y
+        guard visibleRect.minY > 0, let layoutManager = textLayoutManager, let content = layoutManager.textContentManager,
+              let fragment = layoutManager.textLayoutFragment(for: CGPoint(x: 0, y: max(0, top))) else { return nil }
+        return Place(line: content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location),
+                     below: top - fragment.layoutFragmentFrame.minY)
+    }
+
+    /// Scrolls to `place`, or to the top, laying out only what's around it.
+    func scroll(to place: Place?) {
+        guard let place else { return scroll(.zero) }
+        let text = string as NSString
+        let line = text.lineRange(for: NSRange(location: min(place.line, text.length), length: 0))
+        // Makes the view tall enough to scroll that far: just loaded, it may
+        // still be as short as the note before.
+        scrollRangeToVisible(NSRange(location: line.location, length: 0))
+        // Twice: getting there lays out the lines around it, which moves it a little.
+        for _ in 0..<2 {
+            enclosingScrollView?.layoutSubtreeIfNeeded()
+            guard let frame = frame(ofLines: line) else { return }
+            scroll(NSPoint(x: 0, y: frame.minY + place.below))
+        }
     }
 
     /// What's drawn in `rect`, as a picture.

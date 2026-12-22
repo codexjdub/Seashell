@@ -37,6 +37,8 @@ extension NSAttributedString.Key {
     static let noteLineLook = NSAttributedString.Key("Seashell.noteLineLook")
     /// `true` on what's under a marker stroke, its `==` too.
     static let noteHighlight = NSAttributedString.Key("Seashell.noteHighlight")
+    /// On a just-ticked to-do's words while the strike sweeps through them: which sweep.
+    static let noteStriking = NSAttributedString.Key("Seashell.noteStriking")
 }
 
 extension NSColor {
