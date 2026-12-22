@@ -17,8 +17,8 @@ public final class StashStore {
     /// (a shelf renamed here would otherwise arrive whole).
     public private(set) var arrivals: [String: Set<String>] = [:]
     /// Items moved to the Trash but held back until the pill saying so goes,
-    /// so ⌘Z can keep them: still on disk, but not in `items(in:)`. As
-    /// "shelf/name"; each goes once a re-read finds its item gone.
+    /// so ⌘Z can keep them: still on disk, but not in `items(in:)`. By path;
+    /// each goes once a re-read finds its item gone.
     public private(set) var heldForTrash: Set<String> = []
 
     @ObservationIgnored public let library: StashLibrary
@@ -62,10 +62,12 @@ public final class StashStore {
 
     public var defaultShelf: Shelf? { shelves.first(where: \.isDefault) }
 
+    /// What `shelf` shows: its items less those held back from the Trash,
+    /// with its stacks as `Stacks.visible` shows them.
     public func items(in shelf: Shelf) -> [StashItem] {
         let items = itemsByShelf[shelf.name] ?? []
-        guard !heldForTrash.isEmpty else { return items }
-        return items.filter { !heldForTrash.contains(Self.heldKey(for: $0.url)) }
+        let held = heldForTrash
+        return Stacks.visible(items, hiding: held.isEmpty ? { _ in false } : { held.contains(Self.heldKey(for: $0)) })
     }
 
     /// Out of sight at once, on their way to the Trash.
@@ -78,8 +80,9 @@ public final class StashStore {
         heldForTrash.subtract(urls.map(Self.heldKey))
     }
 
+    /// The whole path: an item in a stack is in a folder that may share a shelf's name.
     private static func heldKey(for url: URL) -> String {
-        "\(url.deletingLastPathComponent().lastPathComponent)/\(url.lastPathComponent)"
+        url.standardizedFileURL.path(percentEncoded: false)
     }
 
     /// What the panel showed while it was open, by shelf name, no longer
@@ -206,7 +209,7 @@ public final class StashStore {
         if newItems != itemsByShelf { itemsByShelf = newItems }
         if newArrivals != arrivals { arrivals = newArrivals }
         // Held items now in the Trash (or gone some other way) are forgotten.
-        let present = Set(newItems.values.joined().map { Self.heldKey(for: $0.url) })
+        let present = Set(newItems.values.joined().flatMap { [$0] + $0.contents }.map { Self.heldKey(for: $0.url) })
         let stillHeld = heldForTrash.intersection(present)
         if stillHeld != heldForTrash { heldForTrash = stillHeld }
         vanishedByShelf = newVanished

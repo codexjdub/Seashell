@@ -16,6 +16,9 @@ public struct StashItem: Identifiable, Hashable, Sendable {
         case text
         /// A `.webloc`: dragged out as its address.
         case link
+        /// A folder whose own manifest marks it as a stack: things dropped
+        /// together, shown as one pile and dragged out as its items (see Stacks).
+        case stack
     }
 
     public let url: URL
@@ -28,9 +31,34 @@ public struct StashItem: Identifiable, Hashable, Sendable {
     /// When it arrived on its shelf, for the grab shelf's newest first.
     public let added: Date?
     public let cloud: CloudState
+    /// A stack's items, in its order; nothing for anything else.
+    public let contents: [StashItem]
+    /// The stack it's in, for one of a stack's items.
+    public let stack: URL?
     public var id: URL { url }
     public var name: String { url.lastPathComponent }
     public var isFolder: Bool { kind == .folder }
+    public var isStack: Bool { kind == .stack }
+    /// What it is among its shelf's items: its own name, or its stack's.
+    public var entryName: String { stack?.lastPathComponent ?? name }
+
+    public init(url: URL, kind: Kind, origin: String?, modified: Date?, added: Date?, cloud: CloudState,
+                contents: [StashItem] = [], stack: URL? = nil) {
+        self.url = url
+        self.kind = kind
+        self.origin = origin
+        self.modified = modified
+        self.added = added
+        self.cloud = cloud
+        self.contents = contents
+        self.stack = stack
+    }
+
+    /// The same stack holding only `contents`.
+    public func holding(_ contents: [StashItem]) -> StashItem {
+        StashItem(url: url, kind: kind, origin: origin, modified: modified, added: added, cloud: cloud,
+                  contents: contents, stack: stack)
+    }
 
     static func kind(of url: URL, isDirectory: Bool, isPackage: Bool) -> Kind {
         if isDirectory, !isPackage { return .folder }
@@ -129,9 +157,17 @@ public struct StashLibrary: Sendable {
     /// lists although the item is gone (moved out or deleted in Finder, say),
     /// from one look at the folder and its manifest.
     public func contents(of shelf: Shelf) -> ShelfContents {
-        let manifest = ShelfManifest.read(in: shelf.url)
+        let (items, vanished) = read(shelf.url, stack: nil)
+        return ShelfContents(items: items, vanished: vanished)
+    }
+
+    /// What `folder` holds, a shelf's way (see `items(in:)`), and the names
+    /// its manifest lists whose items are gone. On a shelf (`stack` nil), a
+    /// stack's items are read too; in a stack, a stack inside is a folder.
+    private func read(_ folder: URL, stack: URL?) -> (items: [StashItem], vanished: Set<String>) {
+        let manifest = ShelfManifest.read(in: folder)
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .addedToDirectoryDateKey, .contentModificationDateKey]
-        let urls = contents(of: shelf.url, keys: keys)
+        let urls = contents(of: folder, keys: keys)
         let byName = Dictionary(urls.map { ($0.lastPathComponent, $0) }, uniquingKeysWith: { first, _ in first })
         var seen: Set<String> = []
         let listed = manifest.order.filter { seen.insert($0).inserted }.compactMap { byName[$0] }
@@ -140,18 +176,32 @@ public struct StashLibrary: Sendable {
             .sorted { dateAdded($0) > dateAdded($1) }
         let items = (unlisted + listed).map { url in
             let values = try? url.resourceValues(forKeys: keys)
+            var kind = StashItem.kind(of: url, isDirectory: values?.isDirectory == true, isPackage: values?.isPackage == true)
+            var inside: [StashItem] = []
+            if kind == .folder, stack == nil, Self.isStack(url) {
+                kind = .stack
+                inside = read(url, stack: url).items
+            }
             return StashItem(url: url,
-                             kind: StashItem.kind(of: url, isDirectory: values?.isDirectory == true, isPackage: values?.isPackage == true),
+                             kind: kind,
                              origin: manifest.origins[url.lastPathComponent],
                              modified: values?.contentModificationDate,
                              added: values?.addedToDirectoryDate,
-                             cloud: CloudStatus.state(of: url))
+                             cloud: CloudStatus.state(of: url),
+                             contents: inside,
+                             stack: stack)
         }
         // Not in the listing; hidden files aren't listed, so those are checked.
         let vanished = Set(manifest.order).union(manifest.origins.keys).filter { name in
-            byName[name] == nil && !FileManager.default.fileExists(atPath: shelf.url.appending(path: name).path(percentEncoded: false))
+            byName[name] == nil && !FileManager.default.fileExists(atPath: folder.appending(path: name).path(percentEncoded: false))
         }
-        return ShelfContents(items: items, vanished: vanished)
+        return (items, vanished)
+    }
+
+    /// Whether `folder` is a stack: its own manifest says so.
+    public static func isStack(_ folder: URL) -> Bool {
+        FileManager.default.fileExists(atPath: ShelfManifest.url(in: folder).path(percentEncoded: false))
+            && ShelfManifest.read(in: folder).stack
     }
 
     /// Drops manifest entries, so a different item later given the same name

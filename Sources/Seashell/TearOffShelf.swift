@@ -135,7 +135,12 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     private let store: StashStore
     private let mover: FileMover
     private let dropper: StashDropper
+    /// What the grid shows: the shelf's items, with the piles in `openStacks` fanned out.
     private var items: [StashItem] = []
+    /// The shelf's items, as the store has them.
+    private var shelfItems: [StashItem] = []
+    /// Piles fanned out in place, until they're gathered again or it closes.
+    private var openStacks: Set<URL> = []
     private lazy var seal = Seal.button(target: self, action: #selector(sealClicked), toolTip: "Seashell Settings")
     private var sealConstraints: [(constraint: NSLayoutConstraint, base: CGFloat)] = []
     private var sealCenter: NSLayoutConstraint?
@@ -219,9 +224,11 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
 
     /// `renamed`: the shelf was just renamed, and keeps its selection by name.
     private func refresh(renamed: Bool = false) {
-        let newItems = shelf.map { store.items(in: $0) } ?? []
-        // What's still copying in (read here, so it follows them too).
-        let copiesCameOrWent = grid.updateCopies(into: shelfName, apartFrom: newItems)
+        shelfItems = shelf.map { store.items(in: $0) } ?? []
+        openStacks = openStacks.filter { open in shelfItems.contains { $0.url == open && $0.isStack } }
+        let newItems = Stacks.tiles(shelfItems, open: openStacks)
+        // What's still copying in (read here, so it follows them too), into a stack too.
+        let copiesCameOrWent = grid.updateCopies(into: shelfName, apartFrom: newItems + shelfItems.flatMap(\.contents))
         guard newItems != items else {
             if copiesCameOrWent { grid.reloadCopies() }
             return
@@ -438,8 +445,11 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         guard indexPath.section == grid.itemSection else { return grid.copyCell(at: indexPath) }
         let cell = collectionView.makeItem(withIdentifier: StashItemCell.identifier, for: indexPath)
-        (cell as? StashItemCell)?.configure(with: items[indexPath.item], thumbnails: .shared,
-                                                scale: collectionView.window?.backingScaleFactor ?? 2)
+        let item = items[indexPath.item]
+        let role: StashItemCell.StackRole = item.isStack ? .pile(open: openStacks.contains(item.url))
+            : item.stack.map(openStacks.contains) == true ? .inOpenStack : .none
+        (cell as? StashItemCell)?.configure(with: item, thumbnails: .shared,
+                                                scale: collectionView.window?.backingScaleFactor ?? 2, stackRole: role)
         return cell
     }
 
@@ -473,7 +483,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
                         willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
         let indexPaths = indexPaths.filter { $0.section == grid.itemSection }
         if indexPaths.count > 1 { session.draggingFormation = .pile }  // as Finder does
-        ItemActions.startDownloading(indexPaths.map { items[$0.item] })
+        ItemActions.startDownloading(ItemActions.spread(indexPaths.map { items[$0.item] }))
     }
 
     func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
@@ -500,15 +510,59 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
 
     // MARK: Actions
 
+    /// Opens files and folders; piles fan out in place, or gather again.
     private func openSelection() {
-        selectedItems.forEach { NSWorkspace.shared.open($0.url) }
+        let selection = selectedItems
+        selection.filter { !$0.isStack }.forEach { NSWorkspace.shared.open($0.url) }
+        toggle(selection.filter(\.isStack))
     }
 
-    /// The preview grows out of its item's tile, and shrinks back into it.
+    /// Fans `piles` out after themselves, or gathers those already fanned out.
+    private func toggle(_ piles: [StashItem]) {
+        guard !piles.isEmpty else { return }
+        for pile in piles where openStacks.remove(pile.url) == nil { openStacks.insert(pile.url) }
+        note("stacks fanned out: \(openStacks.count)")
+        showStacks(animated: true)
+    }
+
+    /// Gathers every pile fanned out. True if any were.
+    @discardableResult
+    private func gatherStacks(animated: Bool = true) -> Bool {
+        guard !openStacks.isEmpty else { return false }
+        openStacks = []
+        showStacks(animated: animated)
+        return true
+    }
+
+    private func showStacks(animated: Bool) {
+        let old = items
+        items = Stacks.tiles(shelfItems, open: openStacks)
+        if animated { grid.rearrange(showing: items, after: old) } else { grid.reload(showing: items, after: old, landing: false) }
+    }
+
+    private func unstack(_ piles: [StashItem]) {
+        note("unstack \(count(piles.count))")
+        openStacks.subtract(piles.map(\.url))
+        Task {
+            let unstacked = await dropper.unstack(piles)
+            showOnPill(.unstacked, names: unstacked.names, step: unstacked.step)
+        }
+    }
+
+    /// The preview grows out of its item's tile, and shrinks back into it. A
+    /// pile fans out, with its first item previewed.
     private func togglePreview() {
         if preview.isShowing {
             closePreview()
-        } else if let item = selectedItems.first, let screen = window.screen {
+            return
+        }
+        if let pile = selectedItems.first, pile.isStack {
+            if !openStacks.contains(pile.url) { toggle([pile]) }
+            guard let first = pile.contents.first, let index = items.firstIndex(where: { $0.url == first.url }) else { return }
+            grid.deselectAll(nil)
+            grid.selectItems(at: [IndexPath(item: index, section: grid.itemSection)], scrollPosition: .nearestHorizontalEdge)
+        }
+        if let item = selectedItems.first, let screen = window.screen {
             preview.show(item.url, below: window, in: screen.visibleFrame, from: tileRect(for: item.url))
         }
     }
@@ -544,7 +598,8 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
                 store.reload(around: [item.url])
             },
             putBack: { [weak self] items in self?.putBack(items) },
-            moveToTrash: { [weak self] items in self?.moveToTrash(items) }))
+            moveToTrash: { [weak self] items in self?.moveToTrash(items) },
+            unstack: { [weak self] piles in self?.unstack(piles) }))
     }
 
     private func paste() {
@@ -629,9 +684,10 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         window.backgroundColor = .clear
         window.hasShadow = true
         window.delegate = self
+        // Esc closes the preview, else gathers piles fanned out.
         window.onEscape = { [weak self] in
-            guard let self, self.preview.isShowing else { return }
-            self.closePreview()
+            guard let self else { return }
+            if self.preview.isShowing { self.closePreview() } else { self.gatherStacks() }
         }
 
         let background = NSVisualEffectView()
@@ -661,6 +717,7 @@ final class TearOffShelf: NSObject, NSCollectionViewDataSource, NSCollectionView
         grid.onPaste = { [weak self] in self?.paste() }
         grid.onUndo = { [weak self] in self?.undo() }
         grid.contextMenu = { [weak self] in self?.itemMenu() }
+        grid.pileAt = { [weak self] url in self?.items.first { $0.url == url && $0.isStack } }
 
         let scroll = NSScrollView()
         scroll.documentView = grid

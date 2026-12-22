@@ -429,7 +429,7 @@ final class GrabShelf: NSObject, NSCollectionViewDataSource, NSCollectionViewDel
         if indexPaths.count > 1 { session.draggingFormation = .pile }  // as Finder does
         let names = indexPaths.sorted().map { items[$0.item].name }.joined(separator: ", ")
         Log.info("Grab shelf: dragging out \(names)")
-        ItemActions.startDownloading(indexPaths.map { items[$0.item] })
+        ItemActions.startDownloading(ItemActions.spread(indexPaths.map { items[$0.item] }))
     }
 
     func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
@@ -471,6 +471,7 @@ final class GrabShelf: NSObject, NSCollectionViewDataSource, NSCollectionViewDel
         grid.backgroundColors = [.clear]
         grid.register(StashItemCell.self, forItemWithIdentifier: StashItemCell.identifier)
         grid.dataSource = self
+        grid.pileAt = { [weak self] url in self?.items.first { $0.url == url && $0.isStack } }
         grid.delegate = self
         // Out to other apps as a copy; the item stays in Stash.
         grid.setDraggingSourceOperationMask(.copy, forLocal: false)

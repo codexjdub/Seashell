@@ -85,18 +85,20 @@ final class StashDropper {
         let items = pasteboard.pasteboardItems ?? []
         let ownItems = items.count == objects.count
         let step = history.begin()
+        // Several at once go into a stack of their own.
+        let destination = makeStack(for: objects, titles: titles, on: shelf, step: step) ?? shelf
 
         var files: [URL] = []
         for (index, object) in objects.enumerated() {
             switch object {
             case let receiver as NSFilePromiseReceiver:
-                receive(receiver, into: shelf, fallback: fallback ?? PromiseFallback(pasteboard), step: step)
+                receive(receiver, into: destination, fallback: fallback ?? PromiseFallback(pasteboard), step: step)
             case let url as URL where url.isFileURL:
                 files.append(url)
             case let url as URL:
                 // Its own title, or a lone link's from the drag as a whole.
                 let title = titles[url.absoluteString] ?? (links == 1 ? pasteboard.string(forType: Self.urlTitleType) : nil)
-                run("link", step) { try $0.stash(link: url, title: title, into: shelf) }
+                run("link", step) { try $0.stash(link: url, title: title, into: destination) }
             case let image as NSImage:
                 // The picture's own data, converted in the background: making a
                 // full-size TIFF of it here would hold everything up (a photo
@@ -104,9 +106,9 @@ final class StashDropper {
                 let own = ownItems ? Self.imageData(on: items[index]) : nil
                 let lone = objects.count == 1 ? pasteboard.data(forType: .png) : nil
                 guard let data = own ?? lone ?? image.tiffRepresentation else { continue }
-                runInBackground("image", step) { try $0.stash(imageData: data, into: shelf) }
+                runInBackground("image", step) { try $0.stash(imageData: data, into: destination) }
             case let text as String:
-                run("text", step) { try $0.stash(text: text, into: shelf) }
+                run("text", step) { try $0.stash(text: text, into: destination) }
             default:
                 continue
             }
@@ -114,11 +116,92 @@ final class StashDropper {
         if !files.isEmpty {
             step.expect()
             Task {
-                await stash(files, into: shelf, rememberOrigin: true, copying: copyingFiles, step: step)
+                await stash(files, into: destination, rememberOrigin: true, copying: copyingFiles, step: step)
                 step.landed()
             }
         }
+        if destination != shelf { removeStackIfNothingLands(destination, step: step) }
         return true
+    }
+
+    // MARK: Stacks
+
+    /// A new stack on `shelf` for `objects` dropped (or pasted) together, if
+    /// there are several and Settings keeps them together, recorded in `step`
+    /// so ⌘Z takes it away with them. Nil to put them on the shelf itself.
+    private func makeStack(for objects: [Any], titles: [String: String], on shelf: URL, step: StashUndoHistory.Step) -> URL? {
+        guard objects.count > 1, AppSettings.shared.stacksDrops else { return nil }
+        let files = objects.compactMap { ($0 as? URL)?.isFileURL == true ? $0 as? URL : nil }
+        let name = Stacks.name(count: objects.count, first: Self.name(of: objects[0], titles: titles), files: files)
+        do {
+            let stack = try mover.makeStack(named: name, on: shelf)
+            step.record(.madeStack(stack))
+            return stack
+        } catch {
+            report("Couldn’t make a stack for what you dropped, so it’s on the shelf as it is", error)
+            return nil
+        }
+    }
+
+    /// What a dropped thing is called, to name its stack after: a file's name
+    /// without its extension, a link's title or site, a text's first words.
+    private static func name(of object: Any, titles: [String: String]) -> String {
+        switch object {
+        case let receiver as NSFilePromiseReceiver:
+            return receiver.fileNames.first.map { ($0 as NSString).deletingPathExtension } ?? ""
+        case let url as URL where url.isFileURL:
+            return url.deletingPathExtension().lastPathComponent
+        case let url as URL:
+            return titles[url.absoluteString] ?? url.host(percentEncoded: false) ?? "Link"
+        case is NSImage:
+            return "Picture"
+        case let text as String:
+            let words = text.split(maxSplits: 6, whereSeparator: \.isWhitespace).prefix(6).joined(separator: " ")
+            return String(words.prefix(40))
+        default:
+            return ""
+        }
+    }
+
+    /// Once everything dropped has landed (or given up), the stack goes if
+    /// nothing went into it: every file declined as too big, say.
+    private func removeStackIfNothingLands(_ stack: URL, step: StashUndoHistory.Step) {
+        let mover = self.mover
+        Task {
+            _ = await step.untilLanded(within: .seconds(600))
+            if await Task.detached(operation: { mover.removeIfEmptyStack(stack) }).value {
+                store.reload(around: [stack])
+            }
+        }
+    }
+
+    /// Unstack, as one ⌘Z step: each pile's items go onto its shelf where it
+    /// stood, and it goes; undo stacks them again. The names of the stacks
+    /// taken apart, and the step, for the pill.
+    func unstack(_ piles: [StashItem]) async -> (names: [String], step: StashUndoHistory.Step) {
+        let step = history.begin()
+        step.expect()
+        defer { step.landed() }
+        let mover = self.mover
+        var done: [String] = []
+        for pile in piles where pile.isStack {
+            let items = pile.contents.map(\.url)
+            let results = await Task.detached { mover.unstack(pile.url, items: items) }.value
+            var moved = 0
+            for (from, result) in zip(items, results) {
+                switch result {
+                case .success(let item):
+                    step.record(.movedBetweenShelves(item, from: from))
+                    moved += 1
+                case .failure(let error):
+                    report("Couldn’t take “\(from.lastPathComponent)” out of “\(pile.name)”", error)
+                }
+            }
+            if !FileManager.default.fileExists(atPath: pile.url.path(percentEncoded: false)) { step.record(.emptiedStack(pile.url)) }
+            if moved > 0 { done.append(pile.name) }
+        }
+        store.reload(around: piles.map(\.url))
+        return (done, step)
     }
 
     /// A picture's data as its pasteboard item holds it, PNG or TIFF first:
@@ -293,7 +376,7 @@ final class StashDropper {
         step.expect()
         defer { step.landed() }
         let mover = self.mover
-        let results = await Task.detached { mover.putBack(urls) }.value
+        let (results, emptied) = await Task.detached { (mover.putBack(urls), mover.removeEmptyStacks(around: urls)) }.value
         var done: [String] = []
         for (url, result) in zip(urls, results) {
             switch result {
@@ -304,6 +387,7 @@ final class StashDropper {
                 report("Couldn’t put back “\(url.lastPathComponent)”", error)
             }
         }
+        for stack in emptied { step.record(.emptiedStack(stack)) }
         store.reload(around: urls)
         return (done, step)
     }
@@ -327,7 +411,11 @@ final class StashDropper {
         guard !going.isEmpty else { return }
         let mover = self.mover
         Task {
-            let results = await Task.detached { mover.delete(going) }.value
+            let results = await Task.detached {
+                let results = mover.delete(going)
+                _ = mover.removeEmptyStacks(around: going)
+                return results
+            }.value
             var refused: [URL] = []
             for (url, result) in zip(going, results) {
                 if case .failure(let error) = result {
@@ -350,6 +438,7 @@ final class StashDropper {
                 Log.error("Couldn’t move \(url.lastPathComponent) to the Trash on quitting: \(error.localizedDescription)")
             }
         }
+        _ = mover.removeEmptyStacks(around: going)
     }
 
     // MARK: Undo
@@ -411,8 +500,9 @@ final class StashDropper {
             Log.info("Undo: \(kept.count) of \(held.count) kept from the Trash")
             return !kept.isEmpty
         }
-        // Items since moved, renamed or trashed are left alone.
-        let present = changes.filter { FileManager.default.fileExists(atPath: $0.item.path(percentEncoded: false)) }
+        // Items since moved, renamed or trashed are left alone. A stack that
+        // went is made again, for what was in it.
+        let present = changes.filter { !$0.needsItem || FileManager.default.fileExists(atPath: $0.item.path(percentEncoded: false)) }
         Log.info("Undo: \(present.count) of \(changes.count) \(changes.count == 1 ? "item" : "items") from the drop")
         guard !present.isEmpty else { return false }
         let mover = self.mover

@@ -17,6 +17,7 @@ final class SettingsWindow: NSObject {
     private let pullDownCheckbox = NSButton(checkboxWithTitle: "Pull down at the top edge to open the panel", target: nil, action: nil)
     private let catCheckbox = NSButton(checkboxWithTitle: "Show a cat by your notes", target: nil, action: nil)
     private let soundsCheckbox = NSButton(checkboxWithTitle: "Play sounds", target: nil, action: nil)
+    private let stackCheckbox = NSButton(checkboxWithTitle: "Keep them together in a stack", target: nil, action: nil)
     private let ignoredApps = IgnoredAppsView()
     private let shortcutPopup = NSPopUpButton()
     private let folderPath = NSTextField(labelWithString: "")
@@ -108,6 +109,10 @@ final class SettingsWindow: NSObject {
         Sounds.play(.landed)
     }
 
+    @objc private func stackToggled(_ sender: NSButton) {
+        AppSettings.shared.stacksDrops = sender.state == .on
+    }
+
     @objc private func pullDownToggled(_ sender: NSButton) {
         AppSettings.shared.opensOnPullDown = sender.state == .on
     }
@@ -154,6 +159,7 @@ final class SettingsWindow: NSObject {
         pullDownCheckbox.state = settings.opensOnPullDown ? .on : .off
         catCheckbox.state = settings.showsNotesCat ? .on : .off
         soundsCheckbox.state = settings.playsSounds ? .on : .off
+        stackCheckbox.state = settings.stacksDrops ? .on : .off
         ignoredApps.show(settings.shakeIgnoredApps)
     }
 
@@ -177,7 +183,8 @@ final class SettingsWindow: NSObject {
         Self.fill(shakePopup, with: ShakeSensitivity.allCases, name: \.name, target: self, action: #selector(shakeChosen))
         Self.fill(shortcutPopup, with: PanelShortcut.allCases, name: \.name, target: self, action: #selector(shortcutChosen))
         for (checkbox, action) in [(loginCheckbox, #selector(loginToggled)), (pullDownCheckbox, #selector(pullDownToggled)),
-                                  (catCheckbox, #selector(catToggled)), (soundsCheckbox, #selector(soundsToggled))] {
+                                  (catCheckbox, #selector(catToggled)), (soundsCheckbox, #selector(soundsToggled)),
+                                  (stackCheckbox, #selector(stackToggled))] {
             checkbox.target = self
             checkbox.action = action
         }
@@ -210,6 +217,8 @@ final class SettingsWindow: NSObject {
             [empty, Self.note(inICloud ? "In iCloud Drive, so your other Macs have it too." : "Not in iCloud Drive, so only this Mac has it.")],
             [Self.label("Ask before stashing:"), largeFilePopup],
             [empty, storageNote],
+            [Self.label("Dropping several:"), stackCheckbox],
+            [empty, Self.note("Things dropped or pasted at once stay together as one pile. Double-click it to fan it out; right-click ▸ Unstack spreads them on the shelf.")],
             [Self.label("Shake to show the shelf:"), shakePopup],
             [empty, Self.note("Shake while dragging something to drop it; ⌥-shake to grab from Stash.")],
             [Self.label("Ignore shakes in:"), ignoredApps],
@@ -228,7 +237,7 @@ final class SettingsWindow: NSObject {
         // Rows found by what's in them, so adding one doesn't shift the others.
         let row = { (view: NSView) in grid.cell(for: view)?.row }
         // A little more room above each group.
-        for first in [loginCheckbox, folderPath, largeFilePopup, shakePopup, pullDownCheckbox, shortcutPopup, catCheckbox, soundsCheckbox] {
+        for first in [loginCheckbox, folderPath, largeFilePopup, stackCheckbox, shakePopup, pullDownCheckbox, shortcutPopup, catCheckbox, soundsCheckbox] {
             row(first)?.topPadding = 8
         }
         // The list has no baseline: line its label up with the top of the list.

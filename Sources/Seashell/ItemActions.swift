@@ -13,13 +13,21 @@ enum ItemActions {
             if let text = ItemContent.text(of: item) { return text as NSString }
         case .link:
             if let link = ItemContent.link(of: item) { return link as NSURL }
-        case .file, .folder:
+        case .file, .folder, .stack:
             break
         }
         return item.url as NSURL
     }
 
+    /// `items` with each pile among them as its items: what copying, Copy
+    /// Text and Read Aloud take.
+    static func spread(_ items: [StashItem]) -> [StashItem] {
+        items.flatMap { $0.isStack ? $0.contents : [$0] }
+    }
+
+    /// A pile is copied as its items.
     static func copy(_ items: [StashItem]) {
+        let items = spread(items)
         guard !items.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects(items.map(object(for:)))
@@ -34,7 +42,7 @@ enum ItemActions {
     /// between). Says so if there's no text, or if an item is only in iCloud
     /// (it starts downloading, to try again in a moment).
     static func copyText(_ items: [StashItem]) {
-        let readable = items.filter(TextRecognition.canRead)
+        let readable = spread(items).filter(TextRecognition.canRead)
         guard !readable.isEmpty, !onlyInICloud(readable, for: "Copy Text") else { return }
         Log.info("Copy Text from \(readable.count) item\(readable.count == 1 ? "" : "s")")
         copyTextRuns += 1
@@ -66,7 +74,7 @@ enum ItemActions {
     /// Read Aloud: the text snippets among `items` as they are, and the words
     /// in their pictures and PDFs (as Copy Text finds them), one after another.
     static func readAloud(_ items: [StashItem]) {
-        let readable = items.filter(canReadAloud)
+        let readable = spread(items).filter(canReadAloud)
         guard !readable.isEmpty, !onlyInICloud(readable, for: "Read Aloud") else { return }
         Log.info("Read Aloud from \(readable.count) item\(readable.count == 1 ? "" : "s")")
         let run = ReadAloud.shared.begin()
@@ -123,6 +131,8 @@ enum ItemActions {
         var rename: @MainActor (StashItem) -> Void
         var putBack: @MainActor ([StashItem]) -> Void
         var moveToTrash: @MainActor ([StashItem]) -> Void
+        /// Spreads these piles' items out onto their shelf.
+        var unstack: @MainActor ([StashItem]) -> Void
     }
 
     /// The right-click menu for the selected items, the same in the panel and
@@ -138,7 +148,8 @@ enum ItemActions {
             item.isEnabled = enabled
         }
         let count = "\(selection.count) \(selection.count == 1 ? "item" : "items")"
-        add("Open", handlers.open)
+        let piles = selection.filter(\.isStack)
+        add("Open", handlers.open)  // a pile fans out in place, or gathers again
         add("Quick Look", handlers.quickLook)
         add("Show in Finder") {
             note("Show in Finder \(count)")
@@ -149,7 +160,7 @@ enum ItemActions {
             note("Copy \(count)")
             handlers.copy()
         }
-        if selection.contains(where: TextRecognition.canRead) {
+        if spread(selection).contains(where: TextRecognition.canRead) {
             add("Copy Text") {
                 note("Copy Text \(count)")
                 copyText(selection)
@@ -160,7 +171,7 @@ enum ItemActions {
                 note("Stop Reading")
                 ReadAloud.shared.stop()
             }
-        } else if selection.contains(where: canReadAloud) {
+        } else if spread(selection).contains(where: canReadAloud) {
             add("Read Aloud") {
                 note("Read Aloud \(count)")
                 readAloud(selection)
@@ -168,9 +179,17 @@ enum ItemActions {
         }
         add("Paste", enabled: canPaste, handlers.paste)
         add("Rename…", enabled: selection.count == 1) { selection.first.map(handlers.rename) }
+        if !piles.isEmpty {
+            add(piles.count == 1 ? "Unstack" : "Unstack \(piles.count) Stacks") {
+                note("Unstack \(piles.count)")
+                handlers.unstack(piles)
+            }
+        }
         menu.addItem(.separator())
-        let returnable = selection.filter { $0.origin != nil }
-        add("Put Back", enabled: !selection.isEmpty && returnable.count == selection.count) { handlers.putBack(returnable) }
+        // A pile goes back as its items, each to where it came from.
+        let returning = spread(selection)
+        let returnable = returning.filter { $0.origin != nil }
+        add("Put Back", enabled: !returning.isEmpty && returnable.count == returning.count) { handlers.putBack(returnable) }
         add("Move to Trash") { handlers.moveToTrash(selection) }
         return menu
     }

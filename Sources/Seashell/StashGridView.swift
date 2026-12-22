@@ -14,6 +14,8 @@ final class StashGridView: NSCollectionView {
     var onPaste: (() -> Void)?
     var onUndo: (() -> Void)?
     var contextMenu: (() -> NSMenu?)?
+    /// The pile shown for a stack's folder, to drag out as its items.
+    var pileAt: ((URL) -> StashItem?)?
 
     // ⌘C, ⌘V and ⌘Z arrive here as the standard copy:, paste: and undo: actions.
     @objc func copy(_ sender: Any?) { onCopy?() }
@@ -53,6 +55,120 @@ final class StashGridView: NSCollectionView {
         // Several at once: how many, above the first in view.
         guard arrived.count > 1, let first = cells.first(where: { visibleRect.intersects($0.view.frame) }) else { return }
         TileTag.show("+\(arrived.count)", above: first.view.frame, in: self)
+    }
+
+    /// Reloads to show `items` after piles fanned out or gathered: tiles slide
+    /// from where they were to where they now are; a pile's items spread out
+    /// of it, or fly back into it and go. With Reduce Motion on, they're just
+    /// where they now are.
+    func rearrange(showing items: [StashItem], after old: [StashItem]) {
+        let key: (StashItem) -> String = { $0.url.path(percentEncoded: false) }
+        let staying = Set(items.map(key))
+        var was: [String: NSRect] = [:]
+        var leaving: [(picture: NSImage, frame: NSRect, stack: String)] = []
+        for cell in visibleItems() {
+            guard let index = indexPath(for: cell), index.section == itemSection, old.indices.contains(index.item) else { continue }
+            let item = old[index.item]
+            was[key(item)] = cell.view.frame
+            if !staying.contains(key(item)), let stack = item.stack, let picture = Self.picture(of: cell.view) {
+                leaving.append((picture, cell.view.frame, stack.path(percentEncoded: false)))
+            }
+        }
+        reload(showing: items, after: old, landing: false)
+        guard window?.isVisible == true, !Motion.isReduced else { return }
+        layoutSubtreeIfNeeded()
+        // Where each tile ends up, from the layout: a tile just made may not be there yet.
+        let frame = { (index: Int) in self.layoutAttributesForItem(at: IndexPath(item: index, section: self.itemSection))?.frame }
+        let piles = Dictionary(items.indices.filter { items[$0].isStack }.compactMap { index in
+            frame(index).map { (key(items[index]), $0) }
+        }, uniquingKeysWith: { first, _ in first })
+        // How far `from` is from `to`, middle to middle, in the layer the tiles' layers are in.
+        let offset = { (from: NSRect, to: NSRect) -> CGSize in
+            let a = self.convertToLayer(NSPoint(x: from.midX, y: from.midY)), b = self.convertToLayer(NSPoint(x: to.midX, y: to.midY))
+            return CGSize(width: a.x - b.x, height: a.y - b.y)
+        }
+        var fanned = 0
+        for case let cell as StashItemCell in visibleItems() {
+            guard let index = indexPath(for: cell)?.item, items.indices.contains(index), let now = frame(index) else { continue }
+            let item = items[index]
+            if let from = was[key(item)] {
+                let by = offset(from, now)
+                if abs(by.width) > 0.5 || abs(by.height) > 0.5 { cell.slide(from: by) }
+            } else if let stack = item.stack, let pile = piles[stack.path(percentEncoded: false)] {
+                cell.fanOut(from: offset(pile, now), delay: Double(fanned) * 0.025)
+                fanned += 1
+            }
+        }
+        for gone in leaving {
+            guard let pile = piles[gone.stack] else { continue }
+            gather(gone.picture, from: gone.frame, into: pile)
+        }
+    }
+
+    /// A tile's picture, to fly back into its pile once the tile has gone.
+    private static func picture(of view: NSView) -> NSImage? {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let image = NSImage(size: view.bounds.size)
+        image.addRepresentation(rep)
+        return image
+    }
+
+    /// `picture`, at `frame`, shrinks into `pile` and fades (both in the grid's points).
+    private func gather(_ picture: NSImage, from frame: NSRect, into pile: NSRect) {
+        guard let host = layer else { return }
+        let flier = CALayer()
+        flier.contents = picture
+        flier.frame = convertToLayer(frame)
+        flier.zPosition = 10
+        host.addSublayer(flier)
+        let move = CABasicAnimation(keyPath: "position")
+        move.fromValue = NSValue(point: flier.position)
+        move.toValue = NSValue(point: convertToLayer(NSPoint(x: pile.midX, y: pile.midY)))
+        let shrink = CABasicAnimation(keyPath: "transform.scale")
+        shrink.fromValue = 1
+        shrink.toValue = 0.4
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        let group = CAAnimationGroup()
+        group.animations = [move, shrink, fade]
+        group.duration = 0.24
+        group.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { flier.removeFromSuperlayer() }
+        flier.opacity = 0
+        flier.add(group, forKey: "gather")
+        CATransaction.commit()
+    }
+
+    /// A pile dragged out is its items: each becomes a drag item of its own,
+    /// as several tiles would, so Finder or Mail gets the files themselves.
+    override func beginDraggingSession(with items: [NSDraggingItem], event: NSEvent,
+                                       source: any NSDraggingSource) -> NSDraggingSession {
+        var dragged: [NSDraggingItem] = []
+        let side = StashItemCell.iconSize
+        let scale = window?.backingScaleFactor ?? 2
+        for item in items {
+            guard let url = item.item as? URL, let pile = pileAt?(url), pile.isStack, !pile.contents.isEmpty else {
+                dragged.append(item)
+                continue
+            }
+            let tile = item.draggingFrame
+            let top = isFlipped ? tile.minY + 6 : tile.maxY - 6 - side
+            for (index, inside) in pile.contents.enumerated() {
+                let shift = CGFloat(min(index, 4)) * 3
+                let frame = NSRect(x: tile.midX - side / 2 + shift, y: top + (isFlipped ? shift : -shift), width: side, height: side)
+                let picture = ThumbnailLoader.shared.cached(for: inside, size: side, scale: scale)
+                    ?? NSWorkspace.shared.icon(forFile: inside.url.path(percentEncoded: false))
+                let each = NSDraggingItem(pasteboardWriter: DragOut.writer(for: inside))
+                each.setDraggingFrame(frame, contents: picture)
+                dragged.append(each)
+            }
+        }
+        let session = super.beginDraggingSession(with: dragged, event: event, source: source)
+        if dragged.count > items.count { session.draggingFormation = .pile }
+        return session
     }
 
     /// Copied: each of these tiles sends out a ring, and "Copied" shows above
@@ -340,8 +456,18 @@ final class StashItemCell: NSCollectionViewItem {
     static var iconSize: CGFloat { UIScale.pt(56) }
     static var tileSize: NSSize { NSSize(width: UIScale.pt(92), height: UIScale.pt(104)) }
 
+    /// Where a tile stands among stacks: a pile (fanned open or not), one of
+    /// an open pile's items, or neither.
+    enum StackRole: Equatable {
+        case none
+        case pile(open: Bool)
+        case inOpenStack
+    }
+
     // Files and folders
     private let icon = NSImageView()
+    // Stacks
+    private let pile = PileView()
     // Labels let the mouse through: AppKit makes wrapping labels selectable, and a
     // selectable label would start a text selection instead of dragging the item.
     private let name = PassThroughLabel(wrappingLabelWithString: "")
@@ -405,10 +531,11 @@ final class StashItemCell: NSCollectionViewItem {
         Self.add([noteText], to: noteCard)
         Self.add([linkSymbol, linkTitle, linkSite], to: linkCard)
         // The pearl top left: the cloud badge has the top right.
-        Self.add([icon, name, noteCard, linkCard, cloudBadge, pearl], to: view)
+        Self.add([icon, pile, name, noteCard, linkCard, cloudBadge, pearl], to: view)
         pearlSize = [pearl.widthAnchor.constraint(equalToConstant: 10), pearl.heightAnchor.constraint(equalToConstant: 10)]
         let iconWidth = icon.widthAnchor.constraint(equalToConstant: Self.iconSize)
         let iconHeight = icon.heightAnchor.constraint(equalToConstant: Self.iconSize)
+        pile.isHidden = true
         self.iconWidth = iconWidth
         self.iconHeight = iconHeight
         NSLayoutConstraint.activate([
@@ -416,6 +543,10 @@ final class StashItemCell: NSCollectionViewItem {
             icon.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             iconWidth,
             iconHeight,
+            pile.topAnchor.constraint(equalTo: icon.topAnchor),
+            pile.leadingAnchor.constraint(equalTo: icon.leadingAnchor),
+            pile.trailingAnchor.constraint(equalTo: icon.trailingAnchor),
+            pile.bottomAnchor.constraint(equalTo: icon.bottomAnchor),
             name.topAnchor.constraint(equalTo: icon.bottomAnchor, constant: 4),
             name.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
             name.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
@@ -472,11 +603,23 @@ final class StashItemCell: NSCollectionViewItem {
         didSet { pearl.isHidden = !isNew }
     }
 
+    /// An open pile and its items share a faint tint of the accent color, so
+    /// they read as one band; an open pile spreads its cards.
+    var stackRole = StackRole.none {
+        didSet {
+            guard stackRole != oldValue else { return }
+            pile.isOpen = stackRole == .pile(open: true)
+            updateBackground()
+        }
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         isHovered = false
         updateLift(animated: false)
         view.layer?.removeAnimation(forKey: "land")
+        view.layer?.removeAnimation(forKey: "slide")
+        view.layer?.removeAnimation(forKey: "fan out")
         makeRoom(by: .zero, animated: false)
     }
 
@@ -506,8 +649,10 @@ final class StashItemCell: NSCollectionViewItem {
     }
 
     private func updateBackground() {
+        let band = stackRole == .inOpenStack || stackRole == .pile(open: true)
         view.layer?.backgroundColor = isSelected ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.35).cgColor
-            : isHovered ? NSColor(white: 0.5, alpha: 0.14).cgColor : nil
+            : isHovered ? NSColor(white: 0.5, alpha: 0.14).cgColor
+            : band ? NSColor.controlAccentColor.withAlphaComponent(0.09).cgColor : nil
         updateLift(animated: true)
     }
 
@@ -536,6 +681,43 @@ final class StashItemCell: NSCollectionViewItem {
         Motion.ease(layer, "transform", to: NSValue(caTransform3D: lifted ? Motion.transform(for: layer, scale: 1.04, rise: 2)
                                                                       : CATransform3DIdentity), animated: animated)
         Motion.ease(liftShadow, "shadowOpacity", to: Float(lifted ? 0.22 : 0), animated: animated)
+    }
+
+    /// Slides from `offset` away (in its layer's superlayer) to where it is.
+    func slide(from offset: CGSize) {
+        guard let layer = view.layer else { return }
+        let move = CASpringAnimation(keyPath: "transform.translation")
+        move.fromValue = NSValue(size: offset)
+        move.toValue = NSValue(size: .zero)
+        move.isAdditive = true
+        move.damping = 22
+        move.stiffness = 260
+        move.duration = move.settlingDuration
+        layer.add(move, forKey: "slide")
+    }
+
+    /// Comes out of its pile, `offset` away (in its layer's superlayer): from
+    /// small and faint there to full size here, overshooting a little.
+    func fanOut(from offset: CGSize, delay: CFTimeInterval) {
+        guard let layer = view.layer else { return }
+        let start = CATransform3DConcat(Motion.transform(for: layer, scale: 0.45),
+                                        CATransform3DMakeTranslation(offset.width, offset.height, 0))
+        let grow = CASpringAnimation(keyPath: "transform")
+        grow.fromValue = NSValue(caTransform3D: start)
+        grow.toValue = NSValue(caTransform3D: layer.transform)
+        grow.damping = 17
+        grow.stiffness = 240
+        grow.duration = grow.settlingDuration
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = 0.12
+        let group = CAAnimationGroup()
+        group.animations = [grow, fade]
+        group.duration = grow.duration
+        group.beginTime = CACurrentMediaTime() + delay
+        group.fillMode = .backwards
+        layer.add(group, forKey: "fan out")
     }
 
     /// Springs in: from 60% to a little past full size and back, fading in.
@@ -614,10 +796,12 @@ final class StashItemCell: NSCollectionViewItem {
 
     /// `scale`: the backing scale of the screen the grid is on, for thumbnails.
     /// `isNew`: it arrived since the panel was last open (the panel only).
-    func configure(with item: StashItem, thumbnails: ThumbnailLoader, scale: CGFloat, isNew: Bool = false) {
+    func configure(with item: StashItem, thumbnails: ThumbnailLoader, scale: CGFloat, isNew: Bool = false,
+                   stackRole: StackRole = .none) {
         applyTextSize()
         shownURL = item.url
         self.isNew = isNew
+        self.stackRole = stackRole
         let cloudOnly = item.cloud == .cloudOnly
         cloudBadge.isHidden = !cloudOnly
         let title = item.url.deletingPathExtension().lastPathComponent
@@ -651,6 +835,24 @@ final class StashItemCell: NSCollectionViewItem {
             }
             showLink(thumbnails.cachedLink(for: item))
             thumbnails.loadLink(item, completion: showLink)
+        case .stack:
+            show(.stack)
+            let lines = TileName.lines(item.name, fits: nameFits)
+            name.stringValue = lines.joined(separator: "\n")
+            let count = item.contents.count
+            name.spokenText = "\(item.name), a stack of \(count) items"
+            view.toolTip = TileName.isShortened(lines, from: item.name) ? "\(item.name) (\(count) items)" : "\(count) items"
+            let size = Self.iconSize
+            let top = Array(item.contents.prefix(3))
+            pile.show(top.map { thumbnails.cached(for: $0, size: size, scale: scale) ?? NSWorkspace.shared.icon(forFile: $0.url.path(percentEncoded: false)) },
+                      count: count)
+            for (index, inside) in top.enumerated() {
+                thumbnails.fetchIfOnlyInICloud(inside)
+                thumbnails.load(inside, size: size, scale: scale) { [weak self] image in
+                    guard let self, self.shownURL == item.url else { return }
+                    self.pile.show(image, at: index)
+                }
+            }
         case .file, .folder:
             show(.file)
             let lines = TileName.lines(item.name, fits: nameFits)
@@ -708,9 +910,10 @@ final class StashItemCell: NSCollectionViewItem {
     }
 
     private func show(_ kind: StashItem.Kind) {
-        icon.isHidden = kind == .text || kind == .link
+        icon.isHidden = kind == .text || kind == .link || kind == .stack
         if icon.isHidden { icon.image = nil }  // a reused tile may still hold another file's thumbnail
-        name.isHidden = icon.isHidden
+        pile.isHidden = kind != .stack
+        name.isHidden = kind == .text || kind == .link
         noteCard.isHidden = kind != .text
         linkCard.isHidden = kind != .link
     }

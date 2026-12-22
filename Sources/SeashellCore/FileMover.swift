@@ -218,6 +218,79 @@ public struct FileMover: Sendable {
         return destination
     }
 
+    // MARK: Stacks
+
+    /// A new, empty stack called `name` (numbered, if that's taken) on
+    /// `shelf`, first among its items.
+    @discardableResult
+    public func makeStack(named name: String, on shelf: URL) throws -> URL {
+        let cleaned = FileNaming.fitted(FileNaming.sanitized(name))
+        let destination = FileNaming.uniqueDestination(for: cleaned.isEmpty ? "Stack" : cleaned, in: shelf, isDirectory: true)
+        try makeStack(at: destination)
+        Log.info("Made stack \(shelf.lastPathComponent)/\(destination.lastPathComponent)")
+        return destination
+    }
+
+    /// A stack at `stack`, first among its shelf's items: made, or, if a
+    /// folder is already there, marked as one.
+    /// First on its shelf, or where the first of `returning` (items on the
+    /// shelf, to go back into it) stands.
+    private func makeStack(at stack: URL, returning: Set<String> = []) throws {
+        try writing(stack) {
+            if !exists(stack) {
+                try Coordinated.write(stack) { try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: false) }
+            }
+            try ShelfManifest.update(in: stack) { $0.stack = true }
+        }
+        let name = stack.lastPathComponent
+        updateList(in: stack.deletingLastPathComponent()) { list in
+            list.remove(name)
+            list.order.insert(name, at: list.order.firstIndex(where: returning.contains) ?? 0)
+        }
+    }
+
+    /// `items` (a stack's, in its order) go onto the stack's shelf, where it
+    /// stood among the items, keeping their Put Back; then the stack goes, if
+    /// that left it empty. One result per item, in order.
+    public func unstack(_ stack: URL, items: [URL]) -> [Result<URL, any Error>] {
+        let shelf = stack.deletingLastPathComponent()
+        let edits = ManifestEdits()
+        let results = items.map { item in Result { try move(item, toShelf: shelf, named: nil, edits: edits) } }
+        let moved = results.compactMap { try? $0.get().lastPathComponent }
+        edits.change(shelf) { $0.replace(stack.lastPathComponent, with: moved) }
+        report(edits.write())
+        removeIfEmptyStack(stack)
+        Log.info("Unstacked \(stack.lastPathComponent): \(moved.count) of \(items.count) item(s) onto \(shelf.lastPathComponent)")
+        return results
+    }
+
+    /// The stacks that held `items` (moved out, put back or trashed) go if
+    /// nothing's left in them. The ones that went.
+    public func removeEmptyStacks(around items: [URL]) -> [URL] {
+        var folders: [URL] = []
+        for folder in items.map({ $0.deletingLastPathComponent() }) where !folders.contains(folder) { folders.append(folder) }
+        return folders.filter(removeIfEmptyStack)
+    }
+
+    /// Takes `stack` away if nothing's left in it but its manifest (and
+    /// Finder's `.DS_Store`): not while a copy into it is under way (its
+    /// hidden staging file), nor with an item only in iCloud. True if it went.
+    @discardableResult
+    public func removeIfEmptyStack(_ stack: URL) -> Bool {
+        guard StashLibrary.isStack(stack) else { return false }
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: stack.path(percentEncoded: false))) ?? []
+        guard left.allSatisfy({ $0 == ShelfManifest.fileName || $0 == ".DS_Store" }) else { return false }
+        do {
+            try Coordinated.write(stack, options: .forDeleting) { try FileManager.default.removeItem(at: $0) }
+        } catch {
+            Log.error("Couldn’t take away the empty stack \(stack.lastPathComponent): \(error.localizedDescription)")
+            return false
+        }
+        updateList(in: stack.deletingLastPathComponent()) { $0.remove(stack.lastPathComponent) }
+        Log.info("Stack \(stack.lastPathComponent) was empty, so it went")
+        return true
+    }
+
     // MARK: Undo
 
     /// Takes back one change made by a drop, paste, move between shelves or Put
@@ -230,11 +303,25 @@ public struct FileMover: Sendable {
 
     /// Takes back several, writing each manifest once. One result per change, in order.
     public func undo(_ changes: [StashChange]) -> [Result<URL?, any Error>] {
-        batch(changes) { try undo($0, edits: $1) }
+        batch(changes) { try undo($0, edits: $1, returning: Self.returning(to: $0, in: changes)) }
     }
 
-    private func undo(_ change: StashChange, edits: ManifestEdits) throws -> URL? {
-        guard exists(change.item) else { throw FileMoverError.missing(change.item.lastPathComponent) }
+    /// The names of the items `changes` move back into the stack `change`
+    /// makes again (one unstacked, say), as they're now called on its shelf.
+    private static func returning(to change: StashChange, in changes: [StashChange]) -> Set<String> {
+        guard case .emptiedStack(let stack) = change else { return [] }
+        // The stack is gone for now: its shelf is what can be resolved.
+        let place = { (folder: URL) in
+            [folder.deletingLastPathComponent().resolvingSymlinksInPath().path(percentEncoded: false), folder.lastPathComponent]
+        }
+        return Set(changes.compactMap {
+            guard case .movedBetweenShelves(let item, let from) = $0, place(from.deletingLastPathComponent()) == place(stack) else { return nil }
+            return item.lastPathComponent
+        })
+    }
+
+    private func undo(_ change: StashChange, edits: ManifestEdits, returning: Set<String> = []) throws -> URL? {
+        guard !change.needsItem || exists(change.item) else { throw FileMoverError.missing(change.item.lastPathComponent) }
         switch change {
         case .added(let item):
             try delete(item, edits: edits)
@@ -258,6 +345,18 @@ public struct FileMover: Sendable {
             return destination
         case .heldForTrash(let item):
             return item
+        case .madeStack(let stack):
+            // What went into it has gone back by now (newest first), so it's
+            // empty, unless something else went in since; then it stays.
+            report(edits.write())
+            return removeIfEmptyStack(stack) ? nil : stack
+        case .emptiedStack(let stack):
+            let shelf = stack.deletingLastPathComponent()
+            guard isDirectory(shelf) else { throw FileMoverError.originMissing(shelf.path(percentEncoded: false)) }
+            report(edits.write())  // the shelf's list as it is, before this one is put back on it
+            try makeStack(at: stack, returning: returning)
+            Log.info("Undo: made the stack \(stack.lastPathComponent) again")
+            return stack
         }
     }
 
@@ -358,7 +457,9 @@ public struct FileMover: Sendable {
         }
         do {
             if watched, let copyProgress {
-                try copyWatch.run(source, to: staging, as: destination.lastPathComponent, in: folder, total: total,
+                // Into a stack, it's shown on the stack's shelf.
+                let shelf = StashLibrary.isStack(folder) ? folder.deletingLastPathComponent() : folder
+                try copyWatch.run(source, to: staging, as: destination.lastPathComponent, in: shelf, total: total,
                                   report: copyProgress, copyIn)
             } else {
                 try copyIn()
@@ -413,11 +514,15 @@ private final class ManifestEdits {
         return origins[shelf]?[item.lastPathComponent]
     }
 
-    /// Writes each shelf's changes, in order, in one update. Returns the error
-    /// for each shelf whose changes couldn't be written.
+    /// Writes each shelf's changes, in order, in one update, and forgets
+    /// them: written partway through (before a stack goes, say), they aren't
+    /// written again at the end. Returns the error for each shelf whose
+    /// changes couldn't be written.
     func write() -> [any Error] {
         var failed: [any Error] = []
         var shelves: [URL] = []
+        let edits = edits
+        self.edits = []
         for edit in edits where !shelves.contains(edit.shelf) { shelves.append(edit.shelf) }
         for shelf in shelves {
             let mine = edits.filter { $0.shelf == shelf }

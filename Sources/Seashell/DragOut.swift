@@ -27,6 +27,8 @@ enum DragOut {
             }
         case .file, .folder:
             break
+        case .stack:
+            break  // the grid swaps it for its items as the drag starts (StashGridView.beginDraggingSession)
         }
         return item.url as NSURL
     }

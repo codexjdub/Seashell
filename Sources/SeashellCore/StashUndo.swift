@@ -18,13 +18,25 @@ public enum StashChange: Equatable, Sendable {
     /// pill saying so goes: undo keeps it there. Once it's in the Trash there's
     /// nothing to take back.
     case heldForTrash(URL)
+    /// A stack made for a drop to go into: once what went in has gone back,
+    /// undo takes it away, if nothing else went in since.
+    case madeStack(URL)
+    /// A stack that went once its last item had been moved out: undo makes it
+    /// again first, for those items to go back into.
+    case emptiedStack(URL)
 
     /// Where the item is now.
     public var item: URL {
         switch self {
         case .movedIn(let item, _), .added(let item), .movedBetweenShelves(let item, _), .putBack(let item, _),
-             .heldForTrash(let item): item
+             .heldForTrash(let item), .madeStack(let item), .emptiedStack(let item): item
         }
+    }
+
+    /// Whether undoing it needs its item to be there still: not for a stack
+    /// that went, which undo makes again.
+    public var needsItem: Bool {
+        if case .emptiedStack = self { false } else { true }
     }
 
     /// The item, if it's held back from the Trash.

@@ -43,7 +43,13 @@ final class StashPanelController: NSViewController {
     private var currentShelfRenamed = false
     /// Another shelf is being shown: its tiles don't spring in.
     private var isSwitchingShelf = false
+    /// What the grid shows: the shelf's items, with the piles in `openStacks` fanned out.
     private var items: [StashItem] = []
+    /// The shelf's items, as the store has them.
+    private var shelfItems: [StashItem] = []
+    /// Piles fanned out in place, until they're gathered again, the shelf
+    /// changes or the panel closes.
+    private var openStacks: Set<URL> = []
     /// The names of the current shelf's items that are new (not yet seen in
     /// the panel): they get a pearl.
     private var arrivedHere: Set<String> = []
@@ -123,6 +129,7 @@ final class StashPanelController: NSViewController {
         grid.onCopy = { [weak self] in self?.copySelection() }
         grid.onPaste = { [weak self] in self?.pasteIntoShelf() }
         grid.onUndo = { [weak self] in self?.undo() }
+        grid.pileAt = { [weak self] url in self?.items.first { $0.url == url && $0.isStack } }
 
         let scroll = NSScrollView()
         scroll.documentView = grid
@@ -207,6 +214,7 @@ final class StashPanelController: NSViewController {
     func willHide() {
         endRenaming(keep: true)
         closePreview(animated: false)
+        gatherStacks(animated: false)
         undoPill.hide(animated: false)
         let seen = seenWhileOpen
         seenWhileOpen = [:]
@@ -226,6 +234,13 @@ final class StashPanelController: NSViewController {
         if preview.isShowing {
             closePreview()
             return
+        }
+        // A pile: fanned out, with its first item previewed.
+        if let pile = selectedItems.first, pile.isStack {
+            if !openStacks.contains(pile.url) { toggle([pile]) }
+            guard let first = pile.contents.first, let index = items.firstIndex(where: { $0.url == first.url }) else { return }
+            grid.deselectAll(nil)
+            grid.selectItems(at: [IndexPath(item: index, section: grid.itemSection)], scrollPosition: .nearestHorizontalEdge)
         }
         guard let item = selectedItems.first, let window = grid.window, let screen = window.screen else { return }
         note("preview of \(item.name)")
@@ -275,9 +290,11 @@ final class StashPanelController: NSViewController {
         if view.window?.isVisible == true, !arrived.isEmpty { seenWhileOpen[currentShelfName, default: []].formUnion(arrived) }
         updateTabs(for: shelves)
 
-        let newItems = currentShelf.map { store.items(in: $0) } ?? []
-        // What's still copying in (read here, so it follows them too).
-        let copiesCameOrWent = grid.updateCopies(into: currentShelfName, apartFrom: newItems)
+        shelfItems = currentShelf.map { store.items(in: $0) } ?? []
+        openStacks = openStacks.filter { open in shelfItems.contains { $0.url == open && $0.isStack } }
+        let newItems = Stacks.tiles(shelfItems, open: openStacks)
+        // What's still copying in (read here, so it follows them too), into a stack too.
+        let copiesCameOrWent = grid.updateCopies(into: currentShelfName, apartFrom: newItems + shelfItems.flatMap(\.contents))
         let empty = newItems.isEmpty && grid.copies.isEmpty
         if empty, emptyLabel.isHidden, view.window?.isVisible == true { emptyShelfCameIntoView() }
         emptyLabel.isHidden = !empty
@@ -291,7 +308,7 @@ final class StashPanelController: NSViewController {
                 arrivedHere = arrived
                 for case let cell as StashItemCell in grid.visibleItems() {
                     guard let index = grid.indexPath(for: cell)?.item, items.indices.contains(index) else { continue }
-                    cell.isNew = arrived.contains(items[index].name)
+                    cell.isNew = isNew(items[index])
                 }
             }
             return
@@ -320,6 +337,7 @@ final class StashPanelController: NSViewController {
         }
         currentShelfName = name
         items = []
+        openStacks = []
         grid.reloadData()
         isSwitchingShelf = true
         refresh()
@@ -589,7 +607,9 @@ final class StashPanelController: NSViewController {
         step.expect()
         Task {
             defer { step.landed() }
-            let results = await Task.detached { mover.move(urls, toShelf: destination) }.value
+            let (results, emptied) = await Task.detached {
+                (mover.move(urls, toShelf: destination), mover.removeEmptyStacks(around: urls))
+            }.value
             var moved: [String] = []
             for (url, result) in zip(urls, results) {
                 switch result {
@@ -599,6 +619,7 @@ final class StashPanelController: NSViewController {
                 case .failure(let error): Alerts.showError("Couldn’t move “\(url.lastPathComponent)”", error)
                 }
             }
+            for stack in emptied { step.record(.emptiedStack(stack)) }
             store.reload(around: urls + [destination])
             showOnPill(.moved(toShelf: destination.lastPathComponent), names: moved, step: step)
         }
@@ -633,12 +654,62 @@ final class StashPanelController: NSViewController {
                 store.reload(around: [item.url])
             },
             putBack: { [weak self] items in self?.putBack(items) },
-            moveToTrash: { [weak self] items in self?.moveToTrash(items) }))
+            moveToTrash: { [weak self] items in self?.moveToTrash(items) },
+            unstack: { [weak self] piles in self?.unstack(piles) }))
     }
 
+    /// Opens files and folders; piles fan out in place, or gather again.
     private func openSelection() {
-        note("Open \(count(selectedItems.count))")
-        selectedItems.forEach { NSWorkspace.shared.open($0.url) }
+        let selection = selectedItems
+        note("Open \(count(selection.count))")
+        selection.filter { !$0.isStack }.forEach { NSWorkspace.shared.open($0.url) }
+        toggle(selection.filter(\.isStack))
+    }
+
+    // MARK: Stacks
+
+    /// Fans `piles` out after themselves, or gathers those already fanned out.
+    private func toggle(_ piles: [StashItem]) {
+        guard !piles.isEmpty else { return }
+        for pile in piles where openStacks.remove(pile.url) == nil { openStacks.insert(pile.url) }
+        note("stacks fanned out: \(openStacks.count)")
+        showStacks(animated: true)
+    }
+
+    /// Gathers every pile fanned out. True if any were.
+    @discardableResult
+    func gatherStacks(animated: Bool = true) -> Bool {
+        guard !openStacks.isEmpty else { return false }
+        openStacks = []
+        showStacks(animated: animated)
+        return true
+    }
+
+    private func showStacks(animated: Bool) {
+        let old = items
+        items = Stacks.tiles(shelfItems, open: openStacks)
+        if animated { grid.rearrange(showing: items, after: old) } else { grid.reload(showing: items, after: old, landing: false) }
+    }
+
+    /// A pearl for something new on the shelf: a pile's items share its pearl,
+    /// shown on the pile only.
+    private func isNew(_ item: StashItem) -> Bool {
+        guard arrivedHere.contains(item.entryName) else { return false }
+        return item.stack.map { !openStacks.contains($0) } ?? true
+    }
+
+    private func role(of item: StashItem) -> StashItemCell.StackRole {
+        if item.isStack { return .pile(open: openStacks.contains(item.url)) }
+        return item.stack.map(openStacks.contains) == true ? .inOpenStack : .none
+    }
+
+    private func unstack(_ piles: [StashItem]) {
+        note("unstack \(count(piles.count))")
+        openStacks.subtract(piles.map(\.url))
+        Task {
+            let unstacked = await dropper.unstack(piles)
+            showOnPill(.unstacked, names: unstacked.names, step: unstacked.step)
+        }
     }
 
     /// ⌘C or Copy: onto the clipboard, and each tile shows it.
@@ -750,7 +821,7 @@ extension StashPanelController: NSCollectionViewDataSource, NSCollectionViewDele
         let cell = collectionView.makeItem(withIdentifier: StashItemCell.identifier, for: indexPath)
         let item = items[indexPath.item]
         (cell as? StashItemCell)?.configure(with: item, thumbnails: .shared, scale: collectionView.window?.backingScaleFactor ?? 2,
-                                                isNew: arrivedHere.contains(item.name))
+                                                isNew: isNew(item), stackRole: role(of: item))
         return cell
     }
 
@@ -790,7 +861,7 @@ extension StashPanelController: NSCollectionViewDataSource, NSCollectionViewDele
         if indexPaths.count > 1 { session.draggingFormation = .pile }  // as Finder does
         let kinds = indexPaths.sorted().map { "\(items[$0.item].kind)" }.joined(separator: ", ")
         note("dragging out \(count(indexPaths.count)) (\(kinds))")
-        ItemActions.startDownloading(indexPaths.map { items[$0.item] })
+        ItemActions.startDownloading(ItemActions.spread(indexPaths.map { items[$0.item] }))
         onDragOutBegan?()
     }
 

@@ -19,6 +19,7 @@ final class AppSettings {
         static let panelShortcut = "panelShortcut"
         static let showsNotesCat = "showsNotesCat"
         static let playsSounds = "playsSounds"
+        static let stacksDrops = "stacksDrops"
     }
 
     var theme: Theme {
@@ -77,6 +78,15 @@ final class AppSettings {
         }
     }
 
+    /// Several things dropped (or pasted) at once go into a stack of their
+    /// own, shown as one pile (see Stacks). On at first.
+    var stacksDrops: Bool {
+        didSet {
+            UserDefaults.standard.set(stacksDrops, forKey: Key.stacksDrops)
+            Log.info(stacksDrops ? "Stacks for several dropped at once: on" : "Stacks for several dropped at once: off")
+        }
+    }
+
     /// Apps (bundle IDs) in which shakes are ignored, for both the drop shelf and
     /// the grab shelf: drawing apps and games move the pointer fast on purpose.
     var shakeIgnoredApps: [String] {
@@ -109,6 +119,7 @@ final class AppSettings {
         panelShortcut = Self.load(Key.panelShortcut) ?? .standard
         showsNotesCat = UserDefaults.standard.bool(forKey: Key.showsNotesCat)
         playsSounds = UserDefaults.standard.object(forKey: Key.playsSounds) as? Bool ?? true
+        stacksDrops = UserDefaults.standard.object(forKey: Key.stacksDrops) as? Bool ?? true
     }
 
     private static func load<Value: RawRepresentable>(_ key: String) -> Value? where Value.RawValue == String {

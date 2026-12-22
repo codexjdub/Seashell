@@ -846,10 +846,11 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.delegate = self
-        // Esc closes an open preview first, then the panel. Not a window
-        // taken out, which you could otherwise lose mid-sentence.
+        // Esc closes an open preview first, then gathers piles fanned out,
+        // then closes the panel. Not a window taken out, which you could
+        // otherwise lose mid-sentence.
         panel.onEscape = { [weak self] in
-            guard let self, !self.stash.closePreview(), !self.isOut else { return }
+            guard let self, !self.stash.closePreview(), !self.stash.gatherStacks(), !self.isOut else { return }
             self.close(reason: "Esc")
         }
 
