@@ -3,13 +3,31 @@ import SeashellCore
 
 /// A stack's picture on its tile: up to three of its items' thumbnails
 /// fanned, the first on top, and how many it holds in a badge. Open (its
-/// items fanned out after it), the cards spread a little wider.
+/// items fanned out after it), the cards spread a little wider. Skimmed (the
+/// pointer moving across it), another of its items comes to the top.
 @MainActor
 final class PileView: NSView {
     /// Top card first.
     private let cards = (0..<3).map { _ in CALayer() }
     private let badge = PileBadge()
-    private var shown = 0
+    private var count = 0
+    /// The items' pictures so far, by their place in the stack.
+    private var pictures: [Int: NSImage] = [:]
+
+    /// The item skimmed to, on top, and the ones after it below (round to the
+    /// first again); nil at rest, with the first on top.
+    var skimmed: Int? {
+        didSet {
+            guard skimmed != oldValue else { return }
+            showCards()
+            badge.text = skimmed.map { "\($0 + 1) of \(count)" } ?? "\(count)"
+        }
+    }
+
+    /// The items whose pictures show now, top first.
+    var visible: [Int] {
+        (0..<min(cards.count, count)).map { ((skimmed ?? 0) + $0) % count }
+    }
 
     var isOpen = false {
         didSet { if isOpen != oldValue { layoutCards(animated: true) } }
@@ -39,27 +57,34 @@ final class PileView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    /// `pictures`: the first items' thumbnails (nil for one not loaded yet);
-    /// `count`: how many the stack holds.
-    func show(_ pictures: [NSImage?], count: Int) {
-        shown = min(3, pictures.count)
-        for (index, card) in cards.enumerated() {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            card.contents = index < pictures.count ? pictures[index] : nil
-            card.isHidden = index >= shown
-            CATransaction.commit()
-        }
-        badge.count = count
+    /// A stack of `count` items, at rest, with none of their pictures yet.
+    func show(count: Int) {
+        self.count = count
+        pictures = [:]
+        skimmed = nil
+        badge.text = "\(count)"
+        showCards()
         needsLayout = true
     }
 
-    /// One card's picture, once its thumbnail has loaded.
+    /// The picture of the item at `index`: its thumbnail, or its icon until that's loaded.
     func show(_ picture: NSImage, at index: Int) {
-        guard cards.indices.contains(index) else { return }
+        pictures[index] = picture
+        if visible.contains(index) { showCards() }
+    }
+
+    func hasPicture(at index: Int) -> Bool {
+        pictures[index] != nil
+    }
+
+    private func showCards() {
+        let visible = visible
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        cards[index].contents = picture
+        for (depth, card) in cards.enumerated() {
+            card.contents = depth < visible.count ? pictures[visible[depth]] : nil
+            card.isHidden = depth >= visible.count
+        }
         CATransaction.commit()
     }
 
@@ -87,14 +112,15 @@ final class PileView: NSView {
     }
 }
 
-/// How many a stack holds, white on the accent color.
+/// How many a stack holds, or which of them it's skimmed to ("2 of 5"), white
+/// on the accent color.
 @MainActor
 private final class PileBadge: NSView {
     private let label = NSTextField(labelWithString: "")
 
-    var count = 0 {
+    var text = "" {
         didSet {
-            label.stringValue = "\(count)"
+            label.stringValue = text
             label.font = UIScale.font(10, weight: .semibold)
             invalidateIntrinsicContentSize()
         }

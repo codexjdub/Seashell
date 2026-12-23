@@ -1,5 +1,14 @@
 import Foundation
 
+/// A note's paper color, chosen in its right-click menu: Stickies' six. The
+/// names are what NotesManifest keeps.
+public enum NoteColor: String, CaseIterable, Sendable {
+    case yellow, pink, purple, blue, green, gray
+
+    /// As the menu names it.
+    public var name: String { rawValue.capitalized }
+}
+
 /// A note: one Markdown file in `Documents/Seashell/Notes`.
 public struct Note: Identifiable, Hashable, Sendable {
     public let url: URL
@@ -7,6 +16,7 @@ public struct Note: Identifiable, Hashable, Sendable {
     public let modified: Date
     /// Kept at the top of the list (see NotesManifest).
     public let isPinned: Bool
+    public let color: NoteColor
     public var id: URL { url }
     /// The file name without `.md`, which Seashell keeps matching the first line.
     public var title: String { url.deletingPathExtension().lastPathComponent }
@@ -64,10 +74,10 @@ public struct NotesLibrary: Sendable {
         contents().notes
     }
 
-    /// The notes (see `notes()`), the pinned names whose note is gone (deleted
-    /// or renamed in Finder, say), and whether an order has been saved yet,
+    /// The notes (see `notes()`), the names with a pin or a color whose note is
+    /// gone (deleted or renamed in Finder, say), and whether an order has been saved yet,
     /// from one look at the folder and its manifest.
-    public func contents() -> (notes: [Note], vanishedPins: Set<String>, isArranged: Bool) {
+    public func contents() -> (notes: [Note], vanished: Set<String>, isArranged: Bool) {
         // Fresh URLs, so the dates they bring along are current.
         let keys: Set<URLResourceKey> = [.contentModificationDateKey, .creationDateKey]
         let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys),
@@ -78,13 +88,15 @@ public struct NotesLibrary: Sendable {
             .filter { $0.pathExtension.lowercased() == "md" }
             .compactMap { url -> (note: Note, created: Date)? in
                 guard let values = try? url.resourceValues(forKeys: keys), let modified = values.contentModificationDate else { return nil }
-                return (Note(url: url, modified: modified, isPinned: pins.contains(url.lastPathComponent)), values.creationDate ?? modified)
+                let name = url.lastPathComponent
+                return (Note(url: url, modified: modified, isPinned: pins.contains(name), color: manifest.color(of: name)),
+                        values.creationDate ?? modified)
             }
         let listed = Set(urls.map(\.lastPathComponent))
-        let vanished = manifest.pinned.filter { name in
+        let vanished = pins.union(manifest.colors.keys).filter { name in
             !listed.contains(name) && !FileManager.default.fileExists(atPath: folder.appending(path: name).path(percentEncoded: false))
         }
-        return (Self.arranged(found, order: manifest.order), Set(vanished), manifest.order != nil)
+        return (Self.arranged(found, order: manifest.order), vanished, manifest.order != nil)
     }
 
     /// Pinned notes first, then the rest. Within each, notes missing from
@@ -124,11 +136,11 @@ public struct NotesLibrary: Sendable {
 
     public func note(at url: URL) -> Note? {
         Self.modified(url).map {
-            Note(url: url, modified: $0, isPinned: NotesManifest.read(in: folder).pinned.contains(url.lastPathComponent))
+            let manifest = NotesManifest.read(in: folder), name = url.lastPathComponent
+            return Note(url: url, modified: $0, isPinned: manifest.pinned.contains(name), color: manifest.color(of: name))
         }
     }
 
-    /// Pins a note to the top of the list, or unpins it.
     /// Pins or unpins a note; either way it goes to the top of its group.
     public func setPinned(_ note: Note, _ pinned: Bool) throws {
         let name = note.url.lastPathComponent
@@ -140,24 +152,47 @@ public struct NotesLibrary: Sendable {
         placeFirst(note.url)
     }
 
-    /// Drops those pins.
-    public func forgetPins(_ names: Set<String>) throws {
+    /// Gives a note its color. It stays where it is in the list.
+    public func setColor(_ note: Note, _ color: NoteColor) throws {
+        try setColor(color, of: note.url.lastPathComponent)
+        Log.info("Note \(note.title) is \(color.rawValue)")
+    }
+
+    private func setColor(_ color: NoteColor, of name: String) throws {
+        try NotesManifest.update(in: folder) { $0.colors[name] = color == .yellow ? nil : color.rawValue }
+    }
+
+    /// Drops those notes' pins and colors.
+    public func forget(_ names: Set<String>) throws {
         guard !names.isEmpty else { return }
-        try NotesManifest.update(in: folder) { $0.pinned.removeAll { names.contains($0) } }
+        try NotesManifest.update(in: folder) { manifest in names.forEach { manifest.forget($0) } }
     }
 
     public func read(_ note: Note) throws -> String {
         try Coordinated.read(note.url) { try String(contentsOf: $0, encoding: .utf8) }
     }
 
-    /// Writes a new note, named after its first line.
-    public func create(text: String) throws -> Note {
+    /// Writes a new note, named after its first line, in `color` (a
+    /// duplicate's, say).
+    public func create(text: String, color: NoteColor = .yellow) throws -> Note {
         let url = FileNaming.uniqueDestination(for: NoteNaming.title(for: text) + ".md", in: folder, isDirectory: false)
         try write(text, to: url)
+        paint(url, color)
         let note = try existing(url)
         Log.info("Created note \(note.title)")
         placeFirst(url)
         return note
+    }
+
+    /// Gives a note just written its color. It's still written if this can't
+    /// be: it's only how it looks.
+    private func paint(_ url: URL, _ color: NoteColor) {
+        guard color != .yellow else { return }
+        do {
+            try setColor(color, of: url.lastPathComponent)
+        } catch {
+            Log.error("Couldn’t color \(url.lastPathComponent) in Notes’ \(NotesManifest.fileName): \(error.localizedDescription)")
+        }
     }
 
     /// Saves `text` over `note`, unless the file changed on disk since `note`
@@ -167,13 +202,14 @@ public struct NotesLibrary: Sendable {
             let url = FileNaming.uniqueDestination(for: "\(note.title) (edited here).md", in: folder, isDirectory: false)
             try write(text, to: url)
             Log.info("Note \(note.title) changed elsewhere; saved this version as \(url.lastPathComponent)")
+            paint(url, NotesManifest.read(in: folder).color(of: note.url.lastPathComponent))
             placeFirst(url)
             return .savedAsCopy(try existing(url))
         }
         try write(text, to: note.url)
-        // Same file, so still pinned or not: no need to read the pins again.
+        // Same file, so still pinned or not, and its color: no need to read them again.
         guard let modified = Self.modified(note.url) else { throw CocoaError(.fileNoSuchFile) }
-        return .saved(Note(url: note.url, modified: modified, isPinned: note.isPinned))
+        return .saved(Note(url: note.url, modified: modified, isPinned: note.isPinned, color: note.color))
     }
 
     /// Renames the note to match its first line, and returns it as it is afterwards.
@@ -199,12 +235,13 @@ public struct NotesLibrary: Sendable {
             : FileNaming.uniqueDestination(for: name, in: folder, isDirectory: false)
         try Coordinated.move(note.url, to: destination)
         Log.info("Renamed note \(note.title) → \(destination.deletingPathExtension().lastPathComponent)")
-        // Still pinned, if it was, and in the same place.
+        // Still pinned, if it was, in the same place and the same color.
         let renamed = destination.lastPathComponent
         let manifest = NotesManifest.read(in: folder)
-        if manifest.pinned.contains(current) || manifest.order?.contains(current) == true {
+        if manifest.pinned.contains(current) || manifest.order?.contains(current) == true || manifest.colors[current] != nil {
             try NotesManifest.update(in: folder) { manifest in
                 manifest.pinned = manifest.pinned.map { $0 == current ? renamed : $0 }
+                manifest.colors[renamed] = manifest.colors.removeValue(forKey: current)
                 manifest.order = manifest.order?.filter { $0 != renamed }.map { $0 == current ? renamed : $0 }
             }
         }
@@ -217,9 +254,9 @@ public struct NotesLibrary: Sendable {
         Log.info("Moved note \(note.title) to the Trash")
         let name = note.url.lastPathComponent
         let manifest = NotesManifest.read(in: folder)
-        if manifest.pinned.contains(name) || manifest.order?.contains(name) == true {
+        if manifest.pinned.contains(name) || manifest.order?.contains(name) == true || manifest.colors[name] != nil {
             try NotesManifest.update(in: folder) { manifest in
-                manifest.pinned.removeAll { $0 == name }
+                manifest.forget(name)
                 manifest.order?.removeAll { $0 == name }
             }
         }

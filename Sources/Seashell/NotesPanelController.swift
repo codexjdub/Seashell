@@ -10,6 +10,8 @@ import SeashellCore
 ///   you type; left empty it just disappears. An existing note left empty goes to the Trash.
 /// - Rows show live titles: the open note's row follows its first line as you type.
 /// - Follows the folder: another Mac's edits show up when you have none pending.
+/// - A note can have a color (right-click → Color): its row, the sheet behind
+///   the editor and its own window are washed in it.
 /// - Pinned notes stay at the top of the list (right-click → Pin). Notes stay
 ///   where they're dragged to; new ones go on top (NotesLibrary.arranged).
 /// - Right-clicking a note shows its menu without opening it.
@@ -35,6 +37,8 @@ final class NotesPanelController: NSViewController {
     private let table = NotesTableView()
     /// The note in the editor (nil while it's a new note with no file yet), and its saving.
     private let editor: NoteEditor
+    /// Behind the editor, in the open note's color.
+    private let paper = NotePaperView(showsYellow: false, cornerRadius: 7)
     private let placeholder = PassThroughLabel(labelWithString: "Type to start a note")
     private var notes: [Note] = []
     /// A new note is in the editor that has no file yet; it has its own row.
@@ -48,6 +52,13 @@ final class NotesPanelController: NSViewController {
             switch self {
             case .draft: .draft
             case .note(let note): .note(note.url.lastPathComponent)
+            }
+        }
+
+        var color: NoteColor {
+            switch self {
+            case .draft: .yellow
+            case .note(let note): note.color
             }
         }
     }
@@ -201,7 +212,7 @@ final class NotesPanelController: NSViewController {
             self?.cat.react(.ticked(allDone: allDone, longList: longList))
         }
 
-        for subview in [stars, snow, header, listScroll, divider, editorScroll, placeholder, cat] {
+        for subview in [stars, snow, paper, header, listScroll, divider, editorScroll, placeholder, cat] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(subview)
         }
@@ -227,6 +238,10 @@ final class NotesPanelController: NSViewController {
             editorScroll.leadingAnchor.constraint(equalTo: divider.trailingAnchor, constant: 4),
             editorScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
             editorScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+            paper.topAnchor.constraint(equalTo: editorScroll.topAnchor),
+            paper.leadingAnchor.constraint(equalTo: editorScroll.leadingAnchor),
+            paper.trailingAnchor.constraint(equalTo: editorScroll.trailingAnchor, constant: 4),
+            paper.bottomAnchor.constraint(equalTo: editorScroll.bottomAnchor, constant: 4),
             placeholder.topAnchor.constraint(equalTo: editorScroll.topAnchor, constant: 8),
             placeholder.leadingAnchor.constraint(equalTo: editorScroll.leadingAnchor, constant: 11),
             placeholder.trailingAnchor.constraint(lessThanOrEqualTo: editorScroll.trailingAnchor, constant: -11),
@@ -374,6 +389,11 @@ final class NotesPanelController: NSViewController {
         } else {
             table.reloadData()
         }
+        // Rows that stayed keep their row views, whose note may have a new color.
+        table.enumerateAvailableRowViews { rowView, row in
+            guard rows.indices.contains(row) else { return }
+            (rowView as? NoteSelectionRowView)?.color = rows[row].color
+        }
         selectCurrentRow()
     }
 
@@ -442,7 +462,9 @@ final class NotesPanelController: NSViewController {
         return index
     }
 
+    /// Selects the row of what's in the editor, on paper of its color.
     private func selectCurrentRow() {
+        paper.color = currentRow.map { rows[$0].color } ?? .yellow
         isSelectingProgrammatically = true
         defer { isSelectingProgrammatically = false }
         if let row = currentRow {
@@ -619,6 +641,7 @@ final class NotesPanelController: NSViewController {
         }
         add("Duplicate", #selector(duplicateNote), for: clicked)
         add(clicked.isPinned ? "Unpin" : "Pin", #selector(togglePin), for: clicked)
+        add("Color", nil).submenu = colorMenu(for: clicked)
         menu.addItem(.separator())
         add("Move to Trash", #selector(trashFromMenu), for: clicked)
     }
@@ -649,6 +672,20 @@ final class NotesPanelController: NSViewController {
         }
         if apps.isEmpty {
             menu.addItem(withTitle: "No Apps", action: nil, keyEquivalent: "").isEnabled = false
+        }
+        return menu
+    }
+
+    /// The colors, each with its dot, the note's own checked.
+    private func colorMenu(for note: Note) -> NSMenu {
+        let menu = NSMenu()
+        for (index, color) in NoteColor.allCases.enumerated() {
+            let item = menu.addItem(withTitle: color.name, action: #selector(setColor), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            item.representedObject = note.url
+            item.image = color.dot
+            item.state = color == note.color ? .on : .off
         }
         return menu
     }
@@ -732,7 +769,7 @@ final class NotesPanelController: NSViewController {
         note("Duplicate \(target.title)")
         flush(target)
         do {
-            let copy = try store.library.create(text: try store.library.read(target))
+            let copy = try store.library.create(text: try store.library.read(target), color: target.color)
             store.reload()
             open(copy)
         } catch {
@@ -749,6 +786,19 @@ final class NotesPanelController: NSViewController {
             if !target.isPinned { cat.react(.pinned) }
         } catch {
             Alerts.showError("Couldn’t \(target.isPinned ? "unpin" : "pin") “\(target.title)”", error)
+        }
+        store.reload()
+    }
+
+    @objc private func setColor(_ sender: NSMenuItem) {
+        guard let target = menuNote(sender), NoteColor.allCases.indices.contains(sender.tag) else { return }
+        let color = NoteColor.allCases[sender.tag]
+        guard color != target.color else { return }
+        note("Color \(target.title) \(color.rawValue)")
+        do {
+            try store.library.setColor(target, color)
+        } catch {
+            Alerts.showError("Couldn’t change the color of “\(target.title)”", error)
         }
         store.reload()
     }
@@ -886,7 +936,9 @@ extension NotesPanelController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        NoteSelectionRowView()
+        let rowView = NoteSelectionRowView()
+        if rows.indices.contains(row) { rowView.color = rows[row].color }
+        return rowView
     }
 
     /// A new note's row glows for a moment after it slides in, whenever its row view is made.
@@ -1204,7 +1256,11 @@ final class ToDoRing: NSView {
 /// The selected note is a stronger yellow than the Notes card, whether or not
 /// the list has focus.
 /// Under the pointer, an unselected row gets a fainter yellow.
+/// A note in another color has its row in that, selected or not.
 final class NoteSelectionRowView: NSTableRowView {
+    var color = NoteColor.yellow {
+        didSet { if color != oldValue { needsDisplay = true } }
+    }
     var isHovered = false {
         didSet { if isHovered != oldValue { needsDisplay = true } }
     }
@@ -1240,18 +1296,26 @@ final class NoteSelectionRowView: NSTableRowView {
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        fill(NoteTint.selection)
+        if color == .yellow { fill(NoteTint.selection) }
     }
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
-        if isHovered, !isSelected { fill(NoteTint.hover) }
+        if color != .yellow {
+            color.fill(outline, isSelected ? NoteTint.coloredSelection : isHovered ? NoteTint.coloredHover : NoteTint.colored,
+                       in: effectiveAppearance)
+        } else if isHovered, !isSelected {
+            fill(NoteTint.hover)
+        }
+    }
+
+    private var outline: NSBezierPath {
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 5, yRadius: 5)
     }
 
     private func fill(_ opacity: Opacity) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 5, yRadius: 5)
         NoteTint.color.withAlphaComponent(opacity.value(in: effectiveAppearance)).setFill()
-        path.fill()
+        outline.fill()
     }
 
     /// Keeps the title in the normal text color; the default turns it white,

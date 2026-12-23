@@ -1,6 +1,7 @@
 import AppKit
 import QuickLookThumbnailing
 import SeashellCore
+import UniformTypeIdentifiers
 
 /// The grid of items in a shelf. Handles the keyboard (Space, ⌘⌫, ⌘O, ⌘A, ⌘Z),
 /// double-click, and selecting what was right-clicked. What those actions do is
@@ -158,11 +159,14 @@ final class StashGridView: NSCollectionView {
             let top = isFlipped ? tile.minY + 6 : tile.maxY - 6 - side
             for (index, inside) in pile.contents.enumerated() {
                 let shift = CGFloat(min(index, 4)) * 3
-                let frame = NSRect(x: tile.midX - side / 2 + shift, y: top + (isFlipped ? shift : -shift), width: side, height: side)
+                let square = NSRect(x: tile.midX - side / 2 + shift, y: top + (isFlipped ? shift : -shift), width: side, height: side)
                 let picture = ThumbnailLoader.shared.cached(for: inside, size: side, scale: scale)
                     ?? NSWorkspace.shared.icon(forFile: inside.url.path(percentEncoded: false))
                 let each = NSDraggingItem(pasteboardWriter: DragOut.writer(for: inside))
-                each.setDraggingFrame(frame, contents: picture)
+                // The frame stretches what it shows, so it takes the picture's shape.
+                let size = picture.size.fitted(in: side)
+                each.setDraggingFrame(NSRect(x: square.midX - size.width / 2, y: square.midY - size.height / 2,
+                                             width: size.width, height: size.height), contents: picture)
                 dragged.append(each)
             }
         }
@@ -420,17 +424,22 @@ final class StashGridView: NSCollectionView {
         updateHover()
     }
 
-    /// Lights the tile under the pointer, and only that one. Asks where the
-    /// pointer is rather than trusting the last event: a window that closed
-    /// with the pointer inside never hears it leave.
+    /// Asks where the pointer is rather than trusting the last event: a window
+    /// that closed with the pointer inside never hears it leave.
     private func updateHover() {
-        var hovered: IndexPath?
-        if let window, window.isVisible {
-            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            if visibleRect.contains(point) { hovered = indexPathForItem(at: point) }
-        }
-        for item in visibleItems() {
-            (item as? StashItemCell)?.isHovered = hovered != nil && indexPath(for: item) == hovered
+        guard let window, window.isVisible else { return showHover(at: nil) }
+        showHover(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+
+    /// Lights the tile at `point`, the pointer's place in the grid, and only
+    /// that one; a pile there is skimmed.
+    func showHover(at point: NSPoint?) {
+        let point = point.flatMap { visibleRect.contains($0) ? $0 : nil }
+        let hovered = point.flatMap(indexPathForItem)
+        for case let cell as StashItemCell in visibleItems() {
+            let isHovered = hovered != nil && indexPath(for: cell) == hovered
+            cell.isHovered = isHovered
+            cell.skim(at: isHovered ? point.map { ($0.x - cell.view.frame.minX) / max(cell.view.frame.width, 1) } : nil)
         }
     }
 
@@ -447,8 +456,8 @@ final class StashGridView: NSCollectionView {
 }
 
 /// One item in the grid. Files and folders show a thumbnail and their name.
-/// Text shows as a note card with its first lines; a link as a card with its
-/// title and site. A cloud badge marks items that are only in iCloud.
+/// Text shows as a note card with its first lines, or in its color if it's a
+/// color code (`#FF7A59`); a link as a card with its title and site. A cloud badge marks items that are only in iCloud.
 @MainActor
 final class StashItemCell: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("StashItemCell")
@@ -474,6 +483,9 @@ final class StashItemCell: NSCollectionViewItem {
     // Text
     private let noteCard = CardView(color: NoteTint.color, fill: NoteTint.fill, border: NoteTint.border)
     private let noteText = PassThroughLabel(wrappingLabelWithString: "")
+    /// The words at the card's top, or a color's code at its bottom.
+    private var noteTextAtTop: NSLayoutConstraint?
+    private var noteTextAtBottom: NSLayoutConstraint?
     // Links
     private let linkCard = CardView(color: LinkTint.card, fill: LinkTint.fill, border: LinkTint.border)
     private let linkSymbol = NSImageView()
@@ -496,6 +508,7 @@ final class StashItemCell: NSCollectionViewItem {
         view.layer?.cornerRadius = 8
 
         icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.imageAlignment = .alignBottom  // a wide picture sits just above its name
         name.alignment = .center
         // The lines are laid out beforehand (TileName), Finder's way. In case
         // one still runs over: truncating line-break modes turn wrapping off in
@@ -538,6 +551,9 @@ final class StashItemCell: NSCollectionViewItem {
         pile.isHidden = true
         self.iconWidth = iconWidth
         self.iconHeight = iconHeight
+        let noteTextAtTop = noteText.topAnchor.constraint(equalTo: noteCard.topAnchor, constant: 6)
+        self.noteTextAtTop = noteTextAtTop
+        noteTextAtBottom = noteText.bottomAnchor.constraint(equalTo: noteCard.bottomAnchor, constant: -6)
         NSLayoutConstraint.activate([
             icon.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
             icon.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -556,7 +572,7 @@ final class StashItemCell: NSCollectionViewItem {
             noteCard.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -5),
             noteCard.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 5),
             noteCard.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -5),
-            noteText.topAnchor.constraint(equalTo: noteCard.topAnchor, constant: 6),
+            noteTextAtTop,
             noteText.leadingAnchor.constraint(equalTo: noteCard.leadingAnchor, constant: 6),
             noteText.trailingAnchor.constraint(equalTo: noteCard.trailingAnchor, constant: -6),
             noteText.bottomAnchor.constraint(lessThanOrEqualTo: noteCard.bottomAnchor, constant: -6),
@@ -800,6 +816,8 @@ final class StashItemCell: NSCollectionViewItem {
                    stackRole: StackRole = .none) {
         applyTextSize()
         shownURL = item.url
+        stack = nil
+        loadPicture = nil
         self.isNew = isNew
         self.stackRole = stackRole
         let cloudOnly = item.cloud == .cloudOnly
@@ -815,6 +833,7 @@ final class StashItemCell: NSCollectionViewItem {
             let showText: @MainActor @Sendable (String?) -> Void = { [weak self] preview in
                 guard let self, self.shownURL == item.url else { return }
                 self.noteText.stringValue = preview.map { String($0.prefix(400)) } ?? title
+                self.showColor(preview.flatMap(ColorCode.init))
                 // Hovering shows only what the card can't: the rest of the text,
                 // or why it shows just the name.
                 if let preview {
@@ -837,26 +856,28 @@ final class StashItemCell: NSCollectionViewItem {
             thumbnails.loadLink(item, completion: showLink)
         case .stack:
             show(.stack)
-            let lines = TileName.lines(item.name, fits: nameFits)
-            name.stringValue = lines.joined(separator: "\n")
+            let lines = showName(of: item)
             let count = item.contents.count
             name.spokenText = "\(item.name), a stack of \(count) items"
             view.toolTip = TileName.isShortened(lines, from: item.name) ? "\(item.name) (\(count) items)" : "\(count) items"
-            let size = Self.iconSize
-            let top = Array(item.contents.prefix(3))
-            pile.show(top.map { thumbnails.cached(for: $0, size: size, scale: scale) ?? NSWorkspace.shared.icon(forFile: $0.url.path(percentEncoded: false)) },
-                      count: count)
-            for (index, inside) in top.enumerated() {
+            stack = item
+            loadPicture = { [weak self] index in
+                guard let self else { return }
+                let inside = item.contents[index], size = Self.iconSize
+                self.pile.show(thumbnails.cached(for: inside, size: size, scale: scale)
+                    ?? NSWorkspace.shared.icon(forFile: inside.url.path(percentEncoded: false)), at: index)
                 thumbnails.fetchIfOnlyInICloud(inside)
                 thumbnails.load(inside, size: size, scale: scale) { [weak self] image in
-                    guard let self, self.shownURL == item.url else { return }
+                    // Still this stack, holding what it did.
+                    guard let self, self.stack == item else { return }
                     self.pile.show(image, at: index)
                 }
             }
+            pile.show(count: count)
+            loadPictures()
         case .file, .folder:
             show(.file)
-            let lines = TileName.lines(item.name, fits: nameFits)
-            name.stringValue = lines.joined(separator: "\n")
+            let lines = showName(of: item)
             name.spokenText = item.name  // read whole, not as two broken lines
             view.toolTip = TileName.isShortened(lines, from: item.name) ? item.name : nil
             let size = Self.iconSize
@@ -867,6 +888,38 @@ final class StashItemCell: NSCollectionViewItem {
                 self.icon.image = image
             }
         }
+    }
+
+    /// `item`'s name under the tile, as the lines it returns.
+    @discardableResult
+    private func showName(of item: StashItem) -> [String] {
+        let lines = TileName.lines(item.name, fits: nameFits)
+        name.stringValue = lines.joined(separator: "\n")
+        return lines
+    }
+
+    // MARK: Skimming a pile
+
+    /// The stack this tile shows, if it's one; and what brings the picture of
+    /// the item at an index in it: for the few that show, as they come up.
+    private var stack: StashItem?
+    private var loadPicture: ((Int) -> Void)?
+
+    /// The pointer at `place` across the tile, 0 at its left edge to 1 at its
+    /// right: a pile shows the item that far through it, with its name, as the
+    /// pointer moves. Nil (the pointer gone) puts it back. An open pile's items
+    /// are out beside it already, so it stays as it is.
+    func skim(at place: CGFloat?) {
+        guard let stack else { return }
+        let index = stackRole == .pile(open: true) ? nil : place.flatMap { Skim.index(at: $0, of: stack.contents.count) }
+        guard index != pile.skimmed else { return }
+        pile.skimmed = index
+        loadPictures()
+        showName(of: index.map { stack.contents[$0] } ?? stack)
+    }
+
+    private func loadPictures() {
+        for index in pile.visible where !pile.hasPicture(at: index) { loadPicture?(index) }
     }
 
     /// Whether a line of a file's name fits under the tile at the current text
@@ -896,6 +949,28 @@ final class StashItemCell: NSCollectionViewItem {
         label.lineBreakMode = .byWordWrapping
         return label
     }()
+
+    /// The note card in `color`, its code on one line at the bottom, as large
+    /// as fits; or as any other text's, with nil.
+    private func showColor(_ color: ColorCode?) {
+        noteCard.swatch = color.map { NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: $0.alpha) }
+        if let color {
+            let code = noteText.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            noteText.stringValue = code
+            let room = noteText.preferredMaxLayoutWidth - 4 - 1  // the text's own padding, and a point for rounding
+            let fonts = stride(from: 13, through: 8, by: -0.5).map { UIScale.font($0, weight: .medium) }
+            noteText.font = fonts.first { (code as NSString).size(withAttributes: [.font: $0]).width <= room } ?? fonts.last
+            noteText.textColor = NSColor(name: nil) {
+                color.suitsDarkText(over: $0.isDark ? 0.2 : 0.9) ? NSColor(white: 0, alpha: 0.85) : .white
+            }
+        } else {
+            noteText.font = UIScale.font(13)
+            noteText.textColor = .labelColor
+        }
+        // The one going first, so they're never both on.
+        (color == nil ? noteTextAtBottom : noteTextAtTop)?.isActive = false
+        (color == nil ? noteTextAtTop : noteTextAtBottom)?.isActive = true
+    }
 
     /// A word too long for the card breaks at a syllable, with a hyphen
     /// ("Light-" / "house"), not wherever the line runs out.
@@ -1017,6 +1092,11 @@ enum NoteTint {
     /// The selected note in the Notes list, and one under the pointer.
     static let selection = Opacity(light: 0.22, dark: 0.16)
     static let hover = Opacity(light: 0.11, dark: 0.08)
+    /// A row of a note in another color: always washed in it, a little more
+    /// under the pointer, and most when selected.
+    static let colored = Opacity(light: 0.14, dark: 0.14)
+    static let coloredHover = Opacity(light: 0.20, dark: 0.20)
+    static let coloredSelection = Opacity(light: 0.32, dark: 0.30)
 }
 
 /// Link cards are neutral, with only the link symbol in blue: a blue card
@@ -1027,6 +1107,15 @@ enum LinkTint {
     static let fill = Opacity(light: 0.04, dark: 0.06)
     static let border = Opacity(light: 0.14, dark: 0.18)
     static let symbol = NSColor.systemBlue
+}
+
+extension NSSize {
+    /// The largest size of these proportions that fits a square of side `side`.
+    func fitted(in side: CGFloat) -> NSSize {
+        guard width > 0, height > 0 else { return NSSize(width: side, height: side) }
+        let scale = side / max(width, height)
+        return NSSize(width: width * scale, height: height * scale)
+    }
 }
 
 /// An opacity that can differ between Light and Dark Mode.
@@ -1054,6 +1143,10 @@ final class CardView: NSView {
     private let color: NSColor
     private let fill: Opacity
     private let border: Opacity
+    /// A color to show, all over, instead of the card's own faint tint.
+    var swatch: NSColor? {
+        didSet { if swatch != oldValue { needsDisplay = true } }
+    }
 
     init(color: NSColor, fill: Opacity = Opacity(0.18), border: Opacity = Opacity(0.45)) {
         self.color = color
@@ -1069,9 +1162,10 @@ final class CardView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-        color.withAlphaComponent(fill.value(in: effectiveAppearance)).setFill()
+        (swatch ?? color.withAlphaComponent(fill.value(in: effectiveAppearance))).setFill()
         path.fill()
-        color.withAlphaComponent(border.value(in: effectiveAppearance)).setStroke()
+        // A swatch's edge is neutral, so white shows on a light panel and black on a dark one.
+        (swatch == nil ? color.withAlphaComponent(border.value(in: effectiveAppearance)) : .labelColor.withAlphaComponent(0.2)).setStroke()
         path.lineWidth = 1
         path.stroke()
     }
@@ -1145,6 +1239,7 @@ final class ThumbnailLoader {
     func load(_ item: StashItem, size: CGFloat, scale: CGFloat, completion: @escaping @MainActor (NSImage) -> Void) {
         let request = QLThumbnailGenerator.Request(fileAt: item.url, size: CGSize(width: size, height: size),
                                                    scale: scale, representationTypes: .all)
+        let isPicture = UTType(filenameExtension: item.url.pathExtension)?.conforms(to: .image) == true
         thumbnails.load(thumbnailKey(for: item, size: size, scale: scale), completion: { $0.map(completion) }) {
             let image = await withCheckedContinuation { continuation in
                 // Called on a background queue; @Sendable keeps Swift from treating it as main-thread-only.
@@ -1152,8 +1247,26 @@ final class ThumbnailLoader {
                     continuation.resume(returning: representation?.cgImage)
                 }
             }
-            return image.map { NSImage(cgImage: $0, size: NSSize(width: size, height: size)) }
+            return image.map { Self.thumbnail($0, within: size, rounded: isPicture) }
         }
+    }
+
+    /// `image` as large as fits a square of side `size`, in its own
+    /// proportions. A picture's corners are rounded a little; a document's
+    /// page keeps its square ones, as in Finder.
+    private static func thumbnail(_ image: CGImage, within size: CGFloat, rounded: Bool) -> NSImage {
+        let fitted = NSSize(width: image.width, height: image.height).fitted(in: size)
+        let thumbnail = NSImage(cgImage: image, size: fitted)
+        guard rounded, let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                               space: image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return thumbnail }
+        let whole = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        // A sixteenth of the tile's picture, but never more than half a thin picture's side.
+        let radius = min(size / 16 * whole.width / fitted.width, whole.width / 2, whole.height / 2)
+        context.addPath(CGPath(roundedRect: whole, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        context.clip()
+        context.draw(image, in: whole)
+        return context.makeImage().map { NSImage(cgImage: $0, size: fitted) } ?? thumbnail
     }
 
     /// A thumbnail made for one icon size or screen doesn't do for another.

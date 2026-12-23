@@ -9,16 +9,16 @@ public final class NotesStore {
 
     @ObservationIgnored public let library: NotesLibrary
     @ObservationIgnored private var watcher: FolderWatcher?
-    /// Pins whose notes have gone.
-    @ObservationIgnored private let vanishedPins: VanishedEntries
+    /// Pins and colors whose notes have gone.
+    @ObservationIgnored private let vanished: VanishedEntries
     /// The first order is saved once a launch at most (see `saveFirstOrder`).
     @ObservationIgnored private var triedFirstOrder = false
 
-    /// `pruneGrace`: how long a pinned note must stay gone before its pin is
-    /// forgotten (see VanishedEntries).
+    /// `pruneGrace`: how long a note must stay gone before its pin and color
+    /// are forgotten (see VanishedEntries).
     public init(library: NotesLibrary, pruneGrace: TimeInterval = 60) {
         self.library = library
-        vanishedPins = VanishedEntries(grace: pruneGrace)
+        vanished = VanishedEntries(grace: pruneGrace)
         reload()
     }
 
@@ -26,7 +26,7 @@ public final class NotesStore {
     public func reload() {
         let contents = library.contents()
         if contents.notes != notes { notes = contents.notes }
-        forgetVanishedPins(contents.vanishedPins)
+        forget(vanished: contents.vanished)
         if !contents.isArranged { saveFirstOrder(contents.notes) }
     }
 
@@ -48,14 +48,15 @@ public final class NotesStore {
         }
     }
 
-    /// A pin whose note has stayed gone (deleted or renamed in Finder, say) is
-    /// forgotten, so a later note of that name doesn't come back pinned.
-    private func forgetVanishedPins(_ gone: Set<String>) {
-        let expired = vanishedPins.expired(among: gone) { [weak self] in self?.reload() }
+    /// The pin and color of a note that has stayed gone (deleted or renamed in
+    /// Finder, say) are forgotten, so a later note of that name doesn't come
+    /// back pinned or colored.
+    private func forget(vanished gone: Set<String>) {
+        let expired = vanished.expired(among: gone) { [weak self] in self?.reload() }
         guard !expired.isEmpty else { return }
         do {
-            try library.forgetPins(expired)
-            Log.info("Forgot the pins of \(expired.count) note(s) no longer in Notes: \(expired.sorted().joined(separator: ", "))")
+            try library.forget(expired)
+            Log.info("Forgot the pins and colors of \(expired.count) note(s) no longer in Notes: \(expired.sorted().joined(separator: ", "))")
         } catch {
             Log.error("Couldn’t update Notes’ \(NotesManifest.fileName): \(error.localizedDescription)")
         }

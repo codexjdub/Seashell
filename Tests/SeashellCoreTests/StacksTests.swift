@@ -222,3 +222,21 @@ struct StacksTests {
         #expect(UndoPillText.text(for: .unstacked, names: ["Trip", "Work"]) == "Unstacked 2 stacks")
     }
 }
+
+struct SkimTests {
+    @Test func eachItemHasAnEqualShare() {
+        #expect([0, 0.19, 0.2, 0.5, 0.79, 0.8, 0.99].map { Skim.index(at: $0, of: 5) } == [0, 0, 1, 2, 3, 4, 4])
+    }
+
+    @Test func theEdgesAreTheFirstAndTheLast() {
+        #expect(Skim.index(at: -0.1, of: 3) == 0)
+        #expect(Skim.index(at: 1, of: 3) == 2)
+        #expect(Skim.index(at: 7, of: 3) == 2)
+    }
+
+    @Test func nothingToSkimThrough() {
+        #expect(Skim.index(at: 0.5, of: 0) == nil)
+        #expect(Skim.index(at: 0.5, of: 1) == nil)
+        #expect(Skim.index(at: .nan, of: 3) == nil)
+    }
+}

@@ -226,7 +226,7 @@ struct NotesLibraryTests {
         try FileManager.default.removeItem(at: gone.url)
         let contents = library.contents()
         #expect(contents.notes.map(\.title) == ["Kept"])
-        #expect(contents.vanishedPins == ["Gone.md"])
+        #expect(contents.vanished == ["Gone.md"])
     }
 
     @Test func savingKeepsThePin() throws {
@@ -262,6 +262,114 @@ struct NotesLibraryTests {
         try await Task.sleep(for: .milliseconds(900))
         #expect(NotesManifest.read(in: notesFolder).pinned == ["Groceries.md"])
         withExtendedLifetime(store) {}
+    }
+
+    // MARK: Colors
+
+    @Test func notesAreYellowUntilGivenAColor() throws {
+        let note = try library.create(text: "Groceries")
+        #expect(note.color == .yellow)
+        try library.setColor(note, .pink)
+        #expect(library.note(at: note.url)?.color == .pink)
+        #expect(library.notes().map(\.color) == [.pink])
+        #expect(NotesManifest.read(in: notesFolder).colors == ["Groceries.md": "pink"])
+
+        try library.setColor(note, .yellow)
+        #expect(library.notes().map(\.color) == [.yellow])
+        #expect(NotesManifest.read(in: notesFolder).colors.isEmpty, "yellow is what a note has anyway")
+    }
+
+    @Test func aColorDoesNotMoveOrTouchTheNote() throws {
+        for title in ["One", "Two", "Three"] { try library.setPinned(library.create(text: title), title == "One") }
+        let before = library.notes()
+        try library.setColor(try #require(before.last), .blue)
+        let after = library.notes()
+        #expect(after.map(\.url) == before.map(\.url))
+        #expect(after.map(\.modified) == before.map(\.modified))
+        #expect(after.map(\.isPinned) == before.map(\.isPinned))
+        #expect(after.last?.color == .blue)
+    }
+
+    @Test func aColorFollowsARenameAndLeavesWithTheTrash() throws {
+        let note = try library.create(text: "Draft")
+        try library.setColor(note, .green)
+        let renamed = try library.renameToFirstLine(note, text: "Trip plan")
+        #expect(renamed.color == .green)
+        #expect(NotesManifest.read(in: notesFolder).colors == ["Trip plan.md": "green"])
+
+        try library.delete(renamed)
+        #expect(NotesManifest.read(in: notesFolder).colors.isEmpty)
+        #expect(try library.create(text: "Trip plan").color == .yellow, "a new note of that name")
+    }
+
+    @Test func aRenameDoesNotPickUpAColorLeftUnderItsNewName() throws {
+        let gone = try library.create(text: "Trip plan")
+        try library.setColor(gone, .purple)
+        try FileManager.default.removeItem(at: gone.url)  // in Finder: its color is kept a while
+        let note = try library.create(text: "Draft")
+        #expect(try library.renameToFirstLine(note, text: "Trip plan").color == .yellow)
+    }
+
+    @Test func savingKeepsTheColorAndSoDoesASeparateCopy() throws {
+        let note = try library.create(text: "Groceries")
+        try library.setColor(note, .blue)
+        let blue = try #require(library.note(at: note.url))
+        let saved = try library.save("Groceries\nmilk", to: blue)
+        #expect(saved.note.color == .blue)
+
+        try setModified(note.url, Date(timeIntervalSinceNow: 60))  // changed elsewhere
+        let copy = try library.save("Groceries\neggs", to: saved.note)
+        #expect(copy == .savedAsCopy(copy.note))
+        #expect(copy.note.color == .blue)
+    }
+
+    @Test func aDuplicateCanTakeTheColorAlong() throws {
+        let copy = try library.create(text: "Groceries", color: .gray)
+        #expect(copy.color == .gray)
+        #expect(library.notes().map(\.color) == [.gray])
+    }
+
+    @Test func colorsItDoesNotKnowShowYellowAndAreKept() throws {
+        let note = try library.create(text: "Groceries")
+        try library.setColor(try library.create(text: "Trip"), .pink)
+        try NotesManifest.update(in: notesFolder) { $0.colors["Groceries.md"] = "teal" }  // a newer Seashell's
+        #expect(library.note(at: note.url)?.color == .yellow)
+        try library.setPinned(note, true)
+        #expect(NotesManifest.read(in: notesFolder).colors == ["Groceries.md": "teal", "Trip.md": "pink"])
+    }
+
+    @Test func aManifestFromBeforeColorsStillReads() throws {
+        try folder.file("Notes/Groceries.md", "Groceries")
+        try folder.file("Notes/\(NotesManifest.fileName)", #"{"order": ["Groceries.md"], "pinned": ["Groceries.md"], "version": 1}"#)
+        let note = try #require(library.notes().first)
+        #expect(note.isPinned)
+        #expect(note.color == .yellow)
+        try library.setColor(note, .green)
+        let manifest = NotesManifest.read(in: notesFolder)
+        #expect(manifest.pinned == ["Groceries.md"])
+        #expect(manifest.order == ["Groceries.md"])
+    }
+
+    @MainActor @Test func colorsOfNotesGoneElsewhereAreForgottenAfterAWhile() async throws {
+        let note = try library.create(text: "Groceries")
+        try library.setColor(note, .pink)
+        try FileManager.default.removeItem(at: note.url)
+
+        let store = NotesStore(library: library, pruneGrace: 0.3)
+        #expect(NotesManifest.read(in: notesFolder).colors == ["Groceries.md": "pink"], "kept during the grace period")
+        for _ in 0..<30 where !NotesManifest.read(in: notesFolder).colors.isEmpty {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(NotesManifest.read(in: notesFolder).colors.isEmpty)
+        withExtendedLifetime(store) {}
+    }
+
+    @MainActor @Test func theStoreShowsANewColor() throws {
+        let note = try library.create(text: "Groceries")
+        let store = NotesStore(library: library)
+        try library.setColor(note, .purple)
+        store.reload()
+        #expect(store.notes.map(\.color) == [.purple])
     }
 
     // MARK: Order

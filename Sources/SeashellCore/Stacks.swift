@@ -64,3 +64,14 @@ public enum Stacks {
         return temporary.contains { trimmed.hasPrefix($0) || trimmed.contains($0) || "\(trimmed)/".hasPrefix($0) }
     }
 }
+
+/// Skimming a stack's pile: the pointer's place across the tile says which of
+/// its items shows.
+public enum Skim {
+    /// The item at `place`, 0 at the tile's left edge to 1 at its right, each
+    /// of `count` having an equal share; nil with nothing to skim through.
+    public static func index(at place: Double, of count: Int) -> Int? {
+        guard count > 1, place.isFinite else { return nil }
+        return Int(min(max(place, 0) * Double(count), Double(count - 1)))
+    }
+}

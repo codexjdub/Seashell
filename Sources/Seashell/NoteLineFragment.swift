@@ -53,7 +53,7 @@ extension NSColor {
 }
 
 extension NSAppearance {
-    fileprivate var isDark: Bool { bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
+    var isDark: Bool { bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
 }
 
 /// A line of a note as TextKit 2 draws it, however it wraps, with what goes

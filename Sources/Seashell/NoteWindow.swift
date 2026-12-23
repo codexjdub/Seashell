@@ -171,6 +171,8 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private let title = NSTextField(labelWithString: "")
     private lazy var pinButton = PillButton(target: self, action: #selector(togglePin))
     private var pinSize: [NSLayoutConstraint] = []
+    /// The window's background, in the note's color.
+    private let card = NotePaperView(showsYellow: true)
     private var isClosing = false
     private lazy var window = makeWindow()
 
@@ -310,6 +312,7 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
     private func followStore() {
         let notes = store.notes  // read first: that's what keeps this running on changes
         guard !isClosing else { return }
+        if let note = notes.first(where: { $0.url.lastPathComponent == name }) { card.color = note.color }
         let shown = title.stringValue
         switch editor.follow(notes) {
         case .none:
@@ -380,7 +383,6 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         window.minSize = NSSize(width: 180, height: 120)
         window.delegate = self
 
-        let card = NoteCardView()
         editor.textView.delegate = self
         let scroll = NSScrollView()
         scroll.documentView = editor.textView
@@ -411,16 +413,6 @@ final class NoteWindow: NSObject, NSWindowDelegate, NSTextViewDelegate {
         ])
         window.contentView = card
         return window
-    }
-}
-
-/// A note window's background: the window's own color washed in the note yellow.
-private final class NoteCardView: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.windowBackgroundColor.setFill()
-        bounds.fill()
-        NoteTint.color.withAlphaComponent(NoteTint.selection.value(in: effectiveAppearance)).setFill()
-        bounds.fill()
     }
 }
 
