@@ -44,6 +44,9 @@ INTEL_BIN="$(swift build -c release --package-path "$ROOT" "${INTEL[@]}" --show-
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 lipo -create "$ARM_BIN" "$INTEL_BIN" -output "$APP/Contents/MacOS/$PRODUCT"
+# The debugging entries name every folder it was built in, and with them this
+# Mac's account. Function names stay, for crash reports.
+strip -S "$APP/Contents/MacOS/$PRODUCT"
 cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/Resources/Seal.png" "$APP/Contents/Resources/Seal.png"
 cp -R "$ROOT/Resources/EasterEgg" "$APP/Contents/Resources/EasterEgg"

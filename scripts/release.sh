@@ -5,7 +5,8 @@
 # Refuses to run with uncommitted changes, so the zip matches a commit, and
 # refuses an ad hoc signature: releases need a certificate (codexjdub, or
 # SIGN_IDENTITY; see bundle.sh) so updates keep the same identity. The app must
-# be universal, for Apple silicon and Intel.
+# be universal, for Apple silicon and Intel, and hold no path from your home
+# folder, which would name your account.
 #
 # Set NOTARY_PROFILE to a notarytool keychain profile to have Apple notarize the
 # app and staple the ticket. That needs a Developer ID certificate.
@@ -30,6 +31,13 @@ fi
 
 if codesign -dv "$APP" 2>&1 | grep -q "Signature=adhoc"; then
     echo "The app is signed ad hoc. Releases need a certificate: install codexjdub or set SIGN_IDENTITY." >&2
+    exit 1
+fi
+
+# Nothing in it may say whose Mac it was built on (see strip in bundle.sh).
+if grep -rqaF "$HOME" "$APP"; then
+    echo "The app has paths from your home folder in it:" >&2
+    grep -rlaF "$HOME" "$APP" >&2
     exit 1
 fi
 
