@@ -4,9 +4,14 @@ import UniformTypeIdentifiers
 
 /// The Settings window, from "Settings…" in the menu bar menu or ⌘, in the panel.
 /// The only place to choose the theme and text size besides ⌘+ / ⌘− / ⌘0.
+/// Its pages are listed in a sidebar; it's as big as the biggest of them.
 @MainActor
-final class SettingsWindow: NSObject {
+final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
     private lazy var window = makeWindow()
+    private let sidebar = SettingsSidebar()
+    private var pages: [SettingsPage: NSView] = [:]
+    /// The one showing. Closed and opened again, Settings is where you left it.
+    private var page = SettingsPage.general
     private let themePopup = NSPopUpButton()
     private let textSizePopup = NSPopUpButton()
     private let loginCheckbox = NSButton(checkboxWithTitle: "Open Seashell when you log in", target: nil, action: nil)
@@ -16,6 +21,10 @@ final class SettingsWindow: NSObject {
     private let shakePopup = NSPopUpButton()
     private let pullDownCheckbox = NSButton(checkboxWithTitle: "Pull down at the top edge to open the panel", target: nil, action: nil)
     private let catCheckbox = NSButton(checkboxWithTitle: "Show a cat by your notes", target: nil, action: nil)
+    private let catButton = NSButton(title: "Coat and Name…", target: nil, action: nil)
+    /// While its sheet is up.
+    private var adoption: CatAdoption?
+    private let catPortrait = CatPortrait(width: SettingsWindow.labelWidth - 16)
     private let soundsCheckbox = NSButton(checkboxWithTitle: "Play sounds", target: nil, action: nil)
     private let stackCheckbox = NSButton(checkboxWithTitle: "Keep them together in a stack", target: nil, action: nil)
     private let ignoredApps = IgnoredAppsView()
@@ -46,7 +55,19 @@ final class SettingsWindow: NSObject {
         // A non-activating panel: it takes the keyboard even if macOS doesn't
         // bring Seashell forward (as when opened from the pull-down panel).
         window.makeKeyAndOrderFront(nil)
+        catPortrait.isShowing = page == .notes
         Log.info("Settings opened")
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        catPortrait.isShowing = false
+    }
+
+    private func turn(to page: SettingsPage) {
+        self.page = page
+        window.title = page.title
+        for (other, view) in pages { view.isHidden = other != page }
+        catPortrait.isShowing = page == .notes && window.isVisible
     }
 
     /// The panel closed, or its level changed: an ordinary window again, which
@@ -103,10 +124,32 @@ final class SettingsWindow: NSObject {
         AppSettings.shared.newNoteShortcut = shortcut
     }
 
+    /// The first time, it's adopted; not adopted after all, it stays off.
     /// Turned on with sounds on, the cat meows, so you hear its sounds are now the cat's.
     @objc private func catToggled(_ sender: NSButton) {
+        guard sender.state == .off || AppSettings.shared.catIsAdopted else { return chooseCat() }
         AppSettings.shared.showsNotesCat = sender.state == .on
         if sender.state == .on { Sounds.play(.allDone) }
+    }
+
+    @objc private func chooseCat() {
+        guard adoption == nil else { return }
+        let settings = AppSettings.shared
+        let isFirst = !settings.catIsAdopted
+        let adoption = CatAdoption(isFirst: isFirst, coat: settings.catCoat, name: settings.catName) { coat, name in
+            settings.catCoat = coat
+            settings.catName = name
+            settings.catIsAdopted = true
+            settings.showsNotesCat = true
+            if isFirst { Sounds.play(.allDone) }
+        }
+        self.adoption = adoption
+        adoption.show(on: window) { [weak self] in
+            self?.adoption = nil
+            // Out of its box already, on the sheet.
+            self?.showCat(hops: false)
+            self?.refresh()
+        }
     }
 
     /// Turned on, the landing sound plays, so you hear what they're like.
@@ -164,25 +207,33 @@ final class SettingsWindow: NSObject {
         Self.select(settings.panelShortcut, in: shortcutPopup)
         Self.select(settings.newNoteShortcut, in: newNotePopup)
         pullDownCheckbox.state = settings.opensOnPullDown ? .on : .off
-        catCheckbox.state = settings.showsNotesCat ? .on : .off
+        // Ticked while it waits in its box, too.
+        catCheckbox.state = settings.showsNotesCat || adoption != nil ? .on : .off
+        catButton.isEnabled = settings.showsNotesCat
+        showCat(hops: true)
         soundsCheckbox.state = settings.playsSounds ? .on : .off
         stackCheckbox.state = settings.stacksDrops ? .on : .off
         ignoredApps.show(settings.shakeIgnoredApps)
     }
 
+    /// On its page. Not while its sheet is up: it's on there.
+    private func showCat(hops: Bool) {
+        let settings = AppSettings.shared
+        let (coat, name, isOut) = (settings.catCoat, settings.catName, settings.showsNotesCat)
+        guard adoption == nil else { return }
+        catPortrait.show(coat: coat, name: name, isOut: isOut, hops: hops)
+    }
+
     /// Not observable: macOS owns it, and you can change it in System Settings.
     private func refreshLoginItem() {
         loginCheckbox.state = LoginItem.isOn || LoginItem.needsApproval ? .on : .off
-        let hideNote = !LoginItem.needsApproval
-        guard let loginNoteRow, loginNoteRow.isHidden != hideNote, let content = window.contentView else { return }
-        loginNoteRow.isHidden = hideNote
-        window.setContentSize(content.fittingSize)
+        loginNoteRow?.isHidden = !LoginItem.needsApproval
     }
 
     // MARK: Building
 
     private func makeWindow() -> NSWindow {
-        let window = SettingsPanelWindow(title: "Seashell Settings")
+        let window = SettingsPanelWindow(title: page.title)
 
         Self.fill(themePopup, with: Theme.allCases, name: \.name, target: self, action: #selector(themeChosen))
         Self.fill(textSizePopup, with: TextSize.allCases, name: \.name, target: self, action: #selector(textSizeChosen))
@@ -197,80 +248,169 @@ final class SettingsWindow: NSObject {
             checkbox.action = action
         }
 
+        catButton.target = self
+        catButton.action = #selector(chooseCat)
+
+        pages = [.general: generalPage(), .opening: openingPage(), .shelves: shelvesPage(), .notes: notesPage()]
+        let content = NSViewController()
+        content.view = NSView()
+        for page in pages.values {
+            page.translatesAutoresizingMaskIntoConstraints = false
+            content.view.addSubview(page)
+            NSLayoutConstraint.activate([
+                page.topAnchor.constraint(equalTo: content.view.safeAreaLayoutGuide.topAnchor, constant: 12),
+                page.bottomAnchor.constraint(lessThanOrEqualTo: content.view.bottomAnchor, constant: -20),
+                page.leadingAnchor.constraint(equalTo: content.view.leadingAnchor, constant: 24),
+                page.trailingAnchor.constraint(lessThanOrEqualTo: content.view.trailingAnchor, constant: -24),
+            ])
+        }
+
+        let split = NSSplitViewController()
+        let side = NSSplitViewItem(sidebarWithViewController: sidebar)
+        side.minimumThickness = SettingsSidebar.width
+        side.maximumThickness = SettingsSidebar.width
+        side.canCollapse = false
+        split.addSplitViewItem(side)
+        split.addSplitViewItem(NSSplitViewItem(viewController: content))
+
+        window.styleMask.insert(.fullSizeContentView)
+        // Empty: it puts the page's name over the page, not over the sidebar.
+        let toolbar = NSToolbar(identifier: "Settings")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unifiedCompact
+        // No line or shade of its own behind the name: pages don't scroll under it.
+        window.titlebarAppearsTransparent = true
+        window.contentViewController = split
+        // Hidden pages count too, so it never changes size.
+        window.setContentSize(split.view.fittingSize)
+        window.initialFirstResponder = sidebar.table
+        window.delegate = self
+
+        sidebar.select(page)
+        for (other, view) in pages { view.isHidden = other != page }
+        sidebar.onChoose = { [weak self] in self?.turn(to: $0) }
+        observeChanges { [weak self] in self?.refresh() }
+        return window
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.sidebarTrackingSeparator] }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.sidebarTrackingSeparator] }
+
+    // MARK: Pages
+
+    private func generalPage() -> NSView {
         // Where Seashell keeps things; it changes only by restarting, so it's
         // filled in once.
         let root = FolderLocation.folders.root
         folderPath.stringValue = FolderLocation.display(root)
         folderPath.toolTip = root.path(percentEncoded: false)
         folderPath.lineBreakMode = .byTruncatingMiddle
-        folderPath.widthAnchor.constraint(lessThanOrEqualToConstant: 280).isActive = true
+        folderPath.widthAnchor.constraint(lessThanOrEqualToConstant: Self.noteWidth).isActive = true
         let documentsButton = NSButton(title: "Use Documents", target: self, action: #selector(useDocuments))
         documentsButton.isHidden = FolderLocation.isInDocuments
         let folderButtons = NSStackView(views: [NSButton(title: "Choose…", target: self, action: #selector(chooseFolder)),
                                                 NSButton(title: "Show in Finder", target: self, action: #selector(showFolder)),
                                                 documentsButton])
         folderButtons.spacing = 8
-        let inICloud = FolderLocation.isInICloud
-        let storageNote = Self.note("Everything in Stash uploads to iCloud and counts against your storage.")
-
-        let empty = NSGridCell.emptyContentView
-        let grid = NSGridView(views: [
+        return Self.grid([
             [Self.label("Theme:"), themePopup],
             [Self.label("Text size:"), textSizePopup],
-            [empty, Self.note("In the panel: ⌘+ bigger, ⌘− smaller, ⌘0 Medium.")],
-            [Self.label("Startup:"), loginCheckbox],
-            [empty, loginNote],
+            [Self.empty, Self.note("In the panel: ⌘+ bigger, ⌘− smaller, ⌘0 Medium.")],
+            [Self.label("Sounds:"), soundsCheckbox],
+            [Self.empty, Self.note("Soft ones when something lands on a shelf or goes to the Trash, when you make a note, and when you tick a to-do (a fuller one for a note’s last). Quiet while the Mac’s interface sound effects are off.")],
             [Self.label("Folder:"), folderPath],
-            [empty, folderButtons],
-            [empty, Self.note(inICloud ? "In iCloud Drive, so your other Macs have it too." : "Not in iCloud Drive, so only this Mac has it.")],
-            [Self.label("Ask before stashing:"), largeFilePopup],
-            [empty, storageNote],
-            [Self.label("Dropping several:"), stackCheckbox],
-            [empty, Self.note("Things dropped or pasted at once stay together as one pile. Double-click it to fan it out; right-click ▸ Unstack spreads them on the shelf.")],
-            [Self.label("Shake to show the shelf:"), shakePopup],
-            [empty, Self.note("Shake while dragging something to drop it; ⌥-shake to grab from Stash.")],
-            [Self.label("Ignore shakes in:"), ignoredApps],
+            [Self.empty, folderButtons],
+            [Self.empty, Self.note(FolderLocation.isInICloud ? "In iCloud Drive, so your other Macs have it too." : "Not in iCloud Drive, so only this Mac has it.")],
+        ], groups: [soundsCheckbox, folderPath])
+    }
+
+    private func openingPage() -> NSView {
+        let grid = Self.grid([
+            [Self.label("Startup:"), loginCheckbox],
+            [Self.empty, loginNote],
             [Self.label("Top edge:"), pullDownCheckbox],
             [Self.label("Keyboard shortcut:"), shortcutPopup],
-            [empty, Self.note("Opens and closes the panel from any app.")],
+            [Self.empty, Self.note("Opens and closes the panel from any app.")],
             [Self.label("New note shortcut:"), newNotePopup],
-            [empty, Self.note("Opens the panel on an empty note, from any app.")],
-            [Self.label("Notes:"), catCheckbox],
-            [empty, Self.note("A grey cat lies on the Notes header and reacts to what you do. Click it to pet it. While it’s there, Seashell’s sounds are the cat’s.")],
-            [Self.label("Sounds:"), soundsCheckbox],
-            [empty, Self.note("Soft ones when something lands on a shelf or goes to the Trash, when you make a note, and when you tick a to-do (a fuller one for a note’s last). Quiet while the Mac’s interface sound effects are off.")],
+            [Self.empty, Self.note("Opens the panel on an empty note, from any app.")],
+        ], groups: [pullDownCheckbox, shortcutPopup, newNotePopup])
+        loginNoteRow = grid.cell(for: loginNote)?.row
+        loginNoteRow?.isHidden = !LoginItem.needsApproval
+        return grid
+    }
+
+    private func shelvesPage() -> NSView {
+        let storageNote = Self.note("Everything in Stash uploads to iCloud and counts against your storage.")
+        let grid = Self.grid([
+            [Self.label("Ask before stashing:"), largeFilePopup],
+            [Self.empty, storageNote],
+            [Self.label("Dropping several:"), stackCheckbox],
+            [Self.empty, Self.note("Things dropped or pasted at once stay together as one pile. Double-click it to fan it out; right-click ▸ Unstack spreads them on the shelf.")],
+            [Self.label("Shake to show the shelf:"), shakePopup],
+            [Self.empty, Self.note("Shake while dragging something to drop it; ⌥-shake to grab from Stash.")],
+            [Self.label("Ignore shakes in:"), ignoredApps],
+        ], groups: [stackCheckbox, shakePopup])
+        // The list has no baseline: line its label up with the top of the list.
+        let appsRow = grid.cell(for: ignoredApps)?.row
+        appsRow?.rowAlignment = .none
+        appsRow?.yPlacement = .top
+        // Only iCloud counts it against storage.
+        grid.cell(for: storageNote)?.row?.isHidden = !FolderLocation.isInICloud
+        return grid
+    }
+
+    /// The cat where the other pages have their labels.
+    private func notesPage() -> NSView {
+        let choices = NSStackView(views: [
+            catCheckbox, catButton,
+            Self.note("Click it to pet it, stroke its back with the pointer, or press and hold beside it for a red dot to chase. While it’s there, Seashell’s sounds are the cat’s."),
         ])
+        choices.orientation = .vertical
+        choices.alignment = .leading
+        choices.spacing = 8
+        let page = NSView()
+        for view in [catPortrait, choices] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            page.addSubview(view)
+        }
+        // Only as tall as the taller of the two.
+        let snug = page.heightAnchor.constraint(equalToConstant: 0)
+        snug.priority = .defaultLow
+        snug.isActive = true
+        NSLayoutConstraint.activate([
+            // Room for its hearts, and its ears when it hops.
+            catPortrait.topAnchor.constraint(equalTo: page.topAnchor, constant: 8),
+            catPortrait.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+            catPortrait.bottomAnchor.constraint(lessThanOrEqualTo: page.bottomAnchor),
+            choices.topAnchor.constraint(equalTo: page.topAnchor),
+            choices.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: Self.labelWidth + Self.columnSpacing),
+            choices.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            choices.bottomAnchor.constraint(lessThanOrEqualTo: page.bottomAnchor),
+        ])
+        return page
+    }
+
+    /// As wide as the longest label on any page, so what you set stays in one
+    /// column from page to page.
+    private static let labelWidth = ceil(label("Shake to show the shelf:").intrinsicContentSize.width)
+    private static let columnSpacing: CGFloat = 8
+    private static let noteWidth: CGFloat = 280
+    private static var empty: NSView { NSGridCell.emptyContentView }
+
+    /// Labels on the left, what they're for on the right, and a little more
+    /// room above each view in `groups`.
+    private static func grid(_ rows: [[NSView]], groups: [NSView]) -> NSGridView {
+        let grid = NSGridView(views: rows)
         grid.rowSpacing = 8
-        grid.columnSpacing = 8
+        grid.columnSpacing = columnSpacing
         grid.rowAlignment = .firstBaseline
         grid.column(at: 0).xPlacement = .trailing
-        // Rows found by what's in them, so adding one doesn't shift the others.
-        let row = { (view: NSView) in grid.cell(for: view)?.row }
-        // A little more room above each group.
-        for first in [loginCheckbox, folderPath, largeFilePopup, stackCheckbox, shakePopup, pullDownCheckbox, shortcutPopup, catCheckbox, soundsCheckbox] {
-            row(first)?.topPadding = 8
-        }
-        // The list has no baseline: line its label up with the top of the list.
-        row(ignoredApps)?.rowAlignment = .none
-        row(ignoredApps)?.yPlacement = .top
-        loginNoteRow = row(loginNote)
-        loginNoteRow?.isHidden = true
-        // Only iCloud counts it against storage.
-        row(storageNote)?.isHidden = !inICloud
-        grid.translatesAutoresizingMaskIntoConstraints = false
-
-        let content = NSView()
-        content.addSubview(grid)
-        NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
-            grid.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
-            grid.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            grid.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-        ])
-        window.contentView = content
-        window.setContentSize(content.fittingSize)
-        observeChanges { [weak self] in self?.refresh() }
-        return window
+        grid.column(at: 0).width = labelWidth
+        for first in groups { grid.cell(for: first)?.row?.topPadding = 8 }
+        return grid
     }
 
     private static func label(_ text: String) -> NSTextField {
@@ -281,7 +421,7 @@ final class SettingsWindow: NSObject {
         let note = NSTextField(wrappingLabelWithString: text)
         note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         note.textColor = .secondaryLabelColor
-        note.preferredMaxLayoutWidth = 280
+        note.preferredMaxLayoutWidth = noteWidth
         return note
     }
 

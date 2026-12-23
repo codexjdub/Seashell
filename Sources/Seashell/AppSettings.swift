@@ -19,6 +19,9 @@ final class AppSettings {
         static let panelShortcut = "panelShortcut"
         static let newNoteShortcut = "newNoteShortcut"
         static let showsNotesCat = "showsNotesCat"
+        static let catCoat = "catCoat"
+        static let catName = "catName"
+        static let catAdopted = "catAdopted"
         static let playsSounds = "playsSounds"
         static let stacksDrops = "stacksDrops"
     }
@@ -77,6 +80,24 @@ final class AppSettings {
         }
     }
 
+    /// The cat's coat, and its name (empty if it has none), from `CatAdoption`.
+    var catCoat: CatCoat {
+        didSet {
+            UserDefaults.standard.set(catCoat.rawValue, forKey: Key.catCoat)
+            Log.info("Notes cat’s coat: \(catCoat.name)")
+        }
+    }
+
+    var catName: String {
+        didSet { UserDefaults.standard.set(catName, forKey: Key.catName) }
+    }
+
+    /// Its coat and name have been chosen: turning the cat on again brings
+    /// the same one back, with no box.
+    var catIsAdopted: Bool {
+        didSet { UserDefaults.standard.set(catIsAdopted, forKey: Key.catAdopted) }
+    }
+
     /// Soft sounds when something lands, goes to the Trash, a note is made or
     /// a to-do is ticked (a fuller one for a note's last); the cat's while the
     /// notes cat is on. On at first.
@@ -128,6 +149,9 @@ final class AppSettings {
         panelShortcut = Self.load(Key.panelShortcut) ?? .standard
         newNoteShortcut = Self.load(Key.newNoteShortcut) ?? .standard
         showsNotesCat = UserDefaults.standard.bool(forKey: Key.showsNotesCat)
+        catCoat = Self.load(Key.catCoat) ?? .standard
+        catName = CatName.tidy(UserDefaults.standard.string(forKey: Key.catName) ?? "")
+        catIsAdopted = UserDefaults.standard.bool(forKey: Key.catAdopted)
         playsSounds = UserDefaults.standard.object(forKey: Key.playsSounds) as? Bool ?? true
         stacksDrops = UserDefaults.standard.object(forKey: Key.stacksDrops) as? Bool ?? true
     }

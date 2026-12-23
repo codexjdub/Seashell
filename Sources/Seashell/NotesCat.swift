@@ -2,8 +2,10 @@ import AppKit
 import SeashellCore
 
 /// The cat by the notes (Settings ▸ "Show a cat by your notes", off at first):
-/// a grey tabby with white socks, lying like a loaf on the Notes header. It
-/// keeps you company and reacts to what you do:
+/// lying like a loaf on the Notes header, in the coat and by the name you
+/// chose as you adopted it (`CatAdoption`): a gray tabby with white socks,
+/// ginger, calico, tuxedo, black or white (`CatPalette`). It keeps you
+/// company and reacts to what you do:
 ///
 /// - It watches: its eyes follow the pointer over the panel, and the text
 ///   cursor as you type. It blinks now and then.
@@ -19,6 +21,11 @@ import SeashellCore
 ///   the Trash: it swats, then looks away as if nothing happened.
 /// - Read Aloud: ears up, its head tilting while it listens, and no dozing off.
 /// - Clicking it pets it; a few pets in a row (`PetStreak`) and it kneads.
+/// - Stroking it, the pointer run along its back (`CatStroke`): it leans in
+///   with happy eyes, and you feel it purr in the trackpad (`CatPurr`).
+/// - A red dot (`RedDotArea`): it creeps along the header after it, crouches,
+///   leaps and pats at it (`CatChase`); once it's gone, it looks about, trots
+///   home and pretends nothing happened.
 /// - Shelves: it nods at something dropped onto a shelf in the panel, waves a
 ///   paw at something dragged out of one, watches a file dragged over the
 ///   panel from another app and pounces as it comes near (`CatPounce`), and
@@ -178,7 +185,7 @@ final class NotesCat: NSView {
     /// Confetti, sparks and the like, in front of everything.
     private let fx = CatPen.layer()
     private var plainEyes: [CAShapeLayer] = []
-    private var blackCatEyes: [CAShapeLayer] = []
+    private var slitEyes: [CAShapeLayer] = []
     private var tailShapes: [CAShapeLayer] = []
     private var fuzz = CAShapeLayer()
     private var openEyes: [CALayer] = []
@@ -203,7 +210,8 @@ final class NotesCat: NSView {
     private static let tailTucked = CatPen { $0.m(99, 68); $0.c(111, 74, 96, 70, 72, 69); $0.c(40, 68, 3, 73, 7, 57.5) }.path
 
     private enum Ink {
-        case fur, tailLine, tailFur, stripe, sock, muzzle, earInside, eye, eyeLine, glint, nose, blush, mouthInside, whisker
+        case fur, tailLine, tailFur, stripe, orangePatch, brownPatch, sock, muzzle, earInside, eye, iris, pupil, eyeLine, glint
+        case nose, blush, mouthLine, mouthInside, whisker
         case fuzz, toe, yawnInside, tongue, hatRed, hatTrim, boxFace, boxFlap, boxFold, boxLine
         case pencilWood, pencilTip, pencilLead, pencilBand, pencilRubber, pumpkin, pumpkinStem
         /// A prop's own colors, the same in both appearances; `alpha` is the fill's.
@@ -241,12 +249,16 @@ final class NotesCat: NSView {
         static let staring = Doing(rawValue: 1 << 15)
         /// Watching something go: a frog leaping off, a butterfly fluttering away.
         static let startled = Doing(rawValue: 1 << 16)
+        /// Under your pointer, leaning into it.
+        static let stroked = Doing(rawValue: 1 << 17)
+        /// In the air, at the red dot.
+        static let leaping = Doing(rawValue: 1 << 18)
         /// Eyes wide.
-        static let alert: Doing = [.puffed, .hunting, .startled]
+        static let alert: Doing = [.puffed, .hunting, .startled, .leaping]
         /// Busy with something that an idle move would interrupt.
-        static let busy: Doing = [.asleep, .chinDown, .hunting, .boxed, .puffed, .yawning]
+        static let busy: Doing = [.asleep, .chinDown, .hunting, .boxed, .puffed, .yawning, .stroked, .leaping]
         /// Eyes shut already, or about to be, so no blink.
-        static let notBlinking: Doing = [.asleep, .happy, .slowBlinking, .yawning, .grooming]
+        static let notBlinking: Doing = [.asleep, .happy, .slowBlinking, .yawning, .grooming, .stroked]
     }
 
     /// The face always shows what it's doing.
@@ -263,6 +275,18 @@ final class NotesCat: NSView {
     private var pace = CatPace()
     private var petStreak = PetStreak()
     private var pounce = CatPounce()
+    private var stroke = CatStroke()
+    private let purring = PurrTaps()
+    /// Which way it leans while it's stroked, toward the pointer: -1 left to 1 right.
+    private var lean: CGFloat = 0
+    /// After the red dot, until it's back home.
+    private var chase: CatChase?
+    private var chaseLink: CADisplayLink?
+    private var chaseFrame: CFTimeInterval?
+    /// The red dot on screen, for its eyes to follow as it moves too.
+    private var dot: NSPoint?
+    /// It has leapt at the dot, so it has something to live down.
+    private var hasLeapt = false
     private var pending: [String: Task<Void, Never>] = [:]
     private var loops: [String: Task<Void, Never>] = [:]
     private weak var pointerHost: NSView?
@@ -274,7 +298,20 @@ final class NotesCat: NSView {
     /// Props clicked away (a balloon popped, a candle blown out) until the panel next opens.
     private var used: Set<Prop> = []
 
-    init() {
+    /// Its coat, except on Friday the 13th.
+    var coat = CatCoat.standard {
+        didSet { if coat != oldValue { wearCoat() } }
+    }
+    /// Shown when you point at it; empty if it has none.
+    var name = "" {
+        didSet { toolTip = name.isEmpty ? nil : name }
+    }
+    /// A picture of it, for choosing its coat: nothing on for the day, and it
+    /// doesn't react to what goes on in Seashell.
+    private let isPortrait: Bool
+
+    init(isPortrait: Bool = false) {
+        self.isPortrait = isPortrait
         super.init(frame: .zero)
         wantsLayer = true
         art.anchorPoint = .zero
@@ -283,10 +320,11 @@ final class NotesCat: NSView {
         inBox.addSublayer(whole)
         art.addSublayer(inBox)
         draw()
-        Self.all.add(self)
         resetProps()
         restoreDayProps()
         updateLook()
+        guard !isPortrait else { return }
+        Self.all.add(self)
         // At midnight, so a new day brings its things while the panel stays open.
         dayObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateLook() }
@@ -309,6 +347,8 @@ final class NotesCat: NSView {
         fuzz.lineDashPattern = [1.6, 1.5]
         fuzz.lineCap = .butt
         shape(bodyPath, .fur, in: body, width: 1.3)
+        shape(CatPen { $0.ellipse(82, 44, 14, 8.5, turn: -12) }.path, .orangePatch, in: body)
+        shape(CatPen { $0.ellipse(60, 58, 9, 6.5, turn: -12); $0.ellipse(98, 60, 6.5, 7, turn: -12) }.path, .brownPatch, in: body)
         shape(CatPen {
             $0.m(70, 35); $0.q(75, 41, 72, 48); $0.m(82, 37); $0.q(87, 43, 84, 50); $0.m(93, 42); $0.q(97, 47, 95, 53)
         }.path, .stripe, in: body, width: 2)
@@ -342,6 +382,11 @@ final class NotesCat: NSView {
             $0.m(-28, 3); $0.c(-28, -15, -15, -24, 0, -24); $0.c(15, -24, 28, -15, 28, 3)
             $0.c(28, 16, 16, 22, 0, 22); $0.c(-16, 22, -28, 16, -28, 3); $0.z()
         }.path, .fur, in: head, width: 1.3)
+        // A calico's patches, over one eye and behind the other.
+        shape(CatPen(at) { $0.m(-27, -1); $0.c(-26, -14, -14, -23, -2, -23.2); $0.c(-3, -14, -10, -4, -27, -1); $0.z() }.path,
+              .orangePatch, in: head)
+        shape(CatPen(at) { $0.m(8, -22.6); $0.c(18, -20, 26, -11, 27, -1); $0.c(18, -5, 10, -12, 8, -22.6); $0.z() }.path,
+              .brownPatch, in: head)
         shape(CatPen(at) { $0.m(-6.5, -21.5); $0.l(-5, -15.5); $0.m(0, -23); $0.l(0, -16.5); $0.m(6.5, -21.5); $0.l(5, -15.5) }.path,
               .stripe, in: head, width: 2)
         shape(CatPen(at) { $0.ellipse(0, 10.5, 11.5, 8.2) }.path, .muzzle, in: head)
@@ -355,10 +400,10 @@ final class NotesCat: NSView {
             look.frame = CGRect(origin: .zero, size: CatPen.grid)
             plainEyes.append(shape(CatPen(center) { $0.ellipse(0, 0, 5.4, 5.4) }.path, .eye, in: look))
             plainEyes.append(shape(CatPen(center) { $0.ellipse(-1.8, -2, 1.8, 1.8); $0.ellipse(1.9, 1.9, 0.8, 0.8) }.path, .glint, in: look))
-            // A black cat's yellow eyes with slit pupils, for Friday the 13th.
-            blackCatEyes.append(shape(CatPen(center) { $0.ellipse(0, 0, 5.4, 5.4) }.path, .paint(0xE5CF3F, 0x1C1D21), in: look, width: 0.6))
-            blackCatEyes.append(shape(CatPen(center) { $0.ellipse(0, 0, 1.5, 4.2) }.path, .paint(0x1C1D21), in: look))
-            blackCatEyes.append(shape(CatPen(center) { $0.ellipse(-1.7, -2.1, 1.1, 1.1) }.path, .glint, in: look))
+            // A black cat's or a tuxedo's bright eyes with slit pupils.
+            slitEyes.append(shape(CatPen(center) { $0.ellipse(0, 0, 5.4, 5.4) }.path, .iris, in: look, width: 0.6))
+            slitEyes.append(shape(CatPen(center) { $0.ellipse(0, 0, 1.5, 4.2) }.path, .pupil, in: look))
+            slitEyes.append(shape(CatPen(center) { $0.ellipse(-1.7, -2.1, 1.1, 1.1) }.path, .glint, in: look))
             eye.addSublayer(look)
             head.addSublayer(eye)
             openEyes.append(eye)
@@ -373,8 +418,8 @@ final class NotesCat: NSView {
         shape(CatPen(at) { $0.m(-2.8, 4.6); $0.q(0, 3.6, 2.8, 4.6); $0.q(1.3, 7.6, 0, 7.8); $0.q(-1.3, 7.6, -2.8, 4.6); $0.z() }.path,
               .nose, in: head)
         smile = shape(CatPen(at) { $0.m(0, 7.8); $0.q(-1.6, 10.8, -4.8, 10); $0.m(0, 7.8); $0.q(1.6, 10.8, 4.8, 10) }.path,
-                      .eyeLine, in: head, width: 1.2)
-        flatMouth = shape(CatPen(at) { $0.m(-3.6, 10.2); $0.l(3.6, 10.2) }.path, .eyeLine, in: head, width: 1.2)
+                      .mouthLine, in: head, width: 1.2)
+        flatMouth = shape(CatPen(at) { $0.m(-3.6, 10.2); $0.l(3.6, 10.2) }.path, .mouthLine, in: head, width: 1.2)
         openMouth = shape(CatPen(at) { $0.ellipse(0, 11.4, 2.1, 2.4) }.path, .mouthInside, in: head)
         yawnMouth.frame = CGRect(origin: .zero, size: CatPen.grid)
         shape(CatPen(at) { $0.ellipse(0, 12.6, 5.2, 6.6) }.path, .yawnInside, in: yawnMouth)
@@ -728,18 +773,23 @@ final class NotesCat: NSView {
         return layer
     }
 
-    /// Grey fur and white socks in both appearances, a touch darker in dark
-    /// mode; black all over on Friday the 13th, outlined lighter in dark mode.
+    /// Its coat for today: the one you chose, or black on Friday the 13th.
+    private func wearCoat() {
+        recolor()
+        let slits = CatPalette.of(coatToday, dark: false).iris != nil
+        instantly {
+            plainEyes.forEach { $0.isHidden = slits }
+            slitEyes.forEach { $0.isHidden = !slits }
+        }
+    }
+
+    private var coatToday: CatCoat { today.day == .friday13 ? .black : coat }
+
     private func recolor() {
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let black = today.day == .friday13
-        let fur = CatPen.color(black ? 0x3B3C42 : dark ? 0x9C9EA6 : 0xA3A5AD)
-        let line = CatPen.color(black ? (dark ? 0x74757C : 0x1C1D21) : dark ? 0x5A5C63 : 0x6C6E76)
-        let stripe = CatPen.color(black ? 0x4C4D54 : dark ? 0x7C7E86 : 0x84868E)
-        let sock = CatPen.color(black ? 0x3B3C42 : dark ? 0xE6E6EA : 0xF4F4F6)
-        let muzzle = black ? CatPen.color(0x46474E) : sock
-        let eye = CatPen.color(black ? 0xA4A5AC : 0x2A2A30)
-        let whisker = black ? CatPen.color(0x8A8B92) : line
+        let palette = CatPalette.of(coatToday, dark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        let fur = CatPen.color(palette.fur)
+        let line = CatPen.color(palette.line)
+        let sock = CatPen.color(palette.sock)
         let boxEdge = CatPen.color(0xB48E24)
         let pencilEdge = CatPen.color(0xB98A12)
         CATransaction.begin()
@@ -750,14 +800,19 @@ final class NotesCat: NSView {
             switch ink {
             case .fur: fill = fur; stroke = line
             case .tailLine, .fuzz, .toe: stroke = line
-            case .whisker: stroke = whisker
+            case .whisker: stroke = CatPen.color(palette.whisker)
             case .tailFur: stroke = fur
-            case .stripe: stroke = stripe
+            case .stripe: stroke = palette.stripe.map { CatPen.color($0) }
+            case .orangePatch: fill = palette.patches.map { CatPen.color($0.orange) }
+            case .brownPatch: fill = palette.patches.map { CatPen.color($0.brown) }
             case .sock: fill = sock; stroke = line
-            case .muzzle: fill = muzzle
-            case .earInside: fill = CatPen.color(black ? 0x9C6E7A : 0xF2B3BD)
-            case .eye: fill = eye
-            case .eyeLine: stroke = eye
+            case .muzzle: fill = CatPen.color(palette.muzzle)
+            case .earInside: fill = CatPen.color(palette.earInside)
+            case .eye: fill = CatPen.color(palette.eye)
+            case .iris: fill = palette.iris.map { CatPen.color($0) }; stroke = CatPen.color(0x1C1D21)
+            case .pupil: fill = CatPen.color(0x1C1D21)
+            case .eyeLine: stroke = CatPen.color(palette.closedEye)
+            case .mouthLine: stroke = CatPen.color(palette.mouth)
             case .glint: fill = CatPen.color(0xFFFFFF)
             case .nose: fill = CatPen.color(0xE8909E)
             case .blush: fill = CatPen.color(0xEF7891, alpha: 0.5)
@@ -836,7 +891,7 @@ final class NotesCat: NSView {
     /// big yawn and a "mrrp". Not on a day it celebrates, which has a show
     /// of its own.
     private func greetTheDay() {
-        guard isRunning, !today.isLateNight, !today.celebrates else { return }
+        guard isRunning, !isPortrait, !today.isLateNight, !today.celebrates else { return }
         let date = Calendar.current.dateComponents([.year, .month, .day], from: .now)
         let day = "\(date.year ?? 0)-\(date.month ?? 0)-\(date.day ?? 0)"
         guard UserDefaults.standard.string(forKey: Self.greetedKey) != day else { return }
@@ -852,21 +907,18 @@ final class NotesCat: NSView {
 
     /// What it has on, for the date and time now.
     private func updateLook() {
-        today = CatLook.on(.now)
-        let black = today.day == .friday13
+        today = isPortrait ? CatLook() : CatLook.on(.now)
         instantly {
             santa.isHidden = today.month != .santa
             pumpkin.isHidden = today.month != .pumpkin
             nightcap.isHidden = !today.wearsNightcap
             for (prop, day) in dayProps { prop.isHidden = today.day != day }
-            plainEyes.forEach { $0.isHidden = black }
-            blackCatEyes.forEach { $0.isHidden = !black }
         }
-        recolor()
+        wearCoat()
         updateFace()
         updateLoops()
         // The nightcap comes off at five.
-        if let end = CatLook.lateNightEnds(after: .now) {
+        if !isPortrait, let end = CatLook.lateNightEnds(after: .now) {
             after(end.timeIntervalSinceNow + 1, "late night") { [weak self] in self?.updateLook() }
         }
         onLookChanged?()
@@ -1067,6 +1119,9 @@ final class NotesCat: NSView {
         happyUntil = 0
         quietSince = nil
         pounce.ended()
+        stroke.ended()
+        purring.stop()
+        endChase()
         updateLoops()
         resetProps()
         updatePose(animated: false)
@@ -1134,19 +1189,21 @@ final class NotesCat: NSView {
             after(1.5, "proud") { [weak self] in self?.doing.remove(.proud); self?.updatePose(animated: true) }
         case .trashed:
             movePaw(.swat)
-            after(0.23, "innocent") { [weak self] in
-                guard let self else { return }
-                self.doing.insert(.innocent)
-                self.updatePose(animated: true)
-                self.after(2.2, "innocent end") { [weak self] in
-                    self?.doing.remove(.innocent)
-                    self?.updatePose(animated: true)
-                }
-            }
+            after(0.23, "innocent") { [weak self] in self?.lookInnocent(for: 2.2) }
         case .shelfDrop, .noteMoved:
             nod()
         case .dragOut:
             movePaw(.wave)
+        }
+    }
+
+    /// Looks away, as if nothing happened.
+    private func lookInnocent(for seconds: Double) {
+        doing.insert(.innocent)
+        updatePose(animated: true)
+        after(seconds, "innocent end") { [weak self] in
+            self?.doing.remove(.innocent)
+            self?.updatePose(animated: true)
         }
     }
 
@@ -1166,7 +1223,8 @@ final class NotesCat: NSView {
         stopIdleMove()
         stopDozing()
         restartDozing()
-        if petStreak.pet(at: ProcessInfo.processInfo.systemUptime) {
+        // No kneading in the box: its paws are out of sight.
+        if petStreak.pet(at: ProcessInfo.processInfo.systemUptime), !doing.contains(.boxed) {
             knead()
         } else if !petForTheDay() {
             beHappy(for: 1.9, hearts: 2)
@@ -1290,7 +1348,7 @@ final class NotesCat: NSView {
     /// drags call this many times a second, and starting over once a second
     /// is plenty.
     private func restartDozing() {
-        guard !Self.isListening else {
+        guard !Self.isListening, !isPortrait else {
             pending["doze"]?.cancel()
             pending["idle"]?.cancel()
             quietSince = nil
@@ -1306,7 +1364,7 @@ final class NotesCat: NSView {
     /// Chin on paws, eyelids drooping, then asleep.
     private func dozeOff() {
         run("doze") { cat in
-            guard !cat.doing.contains(.asleep) else { return }
+            guard !cat.doing.contains(.asleep), cat.chase == nil else { return }
             cat.stopIdleMove()
             cat.doing.insert(.chinDown)
             cat.setChinPaws(true)
@@ -1379,7 +1437,7 @@ final class NotesCat: NSView {
     /// Which eyes and mouth show. Kept with Reduce Motion.
     private func updateFace() {
         let shut = !doing.isDisjoint(with: [.asleep, .slowBlinking, .yawning, .grooming])
-        let happy = doing.contains(.happy) && !shut
+        let happy = !doing.isDisjoint(with: [.happy, .stroked]) && !shut
         let mouthBusy = !doing.isDisjoint(with: [.yawning, .licking])
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1389,7 +1447,7 @@ final class NotesCat: NSView {
         // Sleepy eyes dozing off, and late at night unless something's going on.
         let sleepy = doing.contains(.drowsy) || (today.isLateNight && !happy && doing.isDisjoint(with: .alert))
         lids.forEach { $0.isHidden = !sleepy || shut }
-        blushes.forEach { $0.isHidden = !doing.contains(.happy) }
+        blushes.forEach { $0.isHidden = doing.isDisjoint(with: [.happy, .stroked]) }
         openEyes.forEach { $0.transform = CATransform3DMakeScale(eyeScale, eyeScale, 1) }
         yawnMouth.isHidden = !doing.contains(.yawning)
         tongue.isHidden = !doing.contains(.licking) || doing.contains(.yawning)
@@ -1419,9 +1477,16 @@ final class NotesCat: NSView {
                 headPose = Self.pose(x: 3, y: -6, degrees: -10)
             } else if doing.contains(.stretching) {
                 headPose = Self.pose(x: -3, y: 2, degrees: 9)
+            } else if doing.contains(.leaping) {
+                headPose = Self.pose(x: -3, y: 3, degrees: -4)
+                pawShift = -9
+                earTurn = 8
             } else if doing.contains(.hunting) {
                 headPose = Self.pose(y: -3)
                 earTurn = -6
+            } else if doing.contains(.stroked) {
+                headPose = Self.pose(x: 2 * lean, y: 2, degrees: -8 * lean)
+                earTurn = 7
             } else if doing.contains(.proud) {
                 headPose = CATransform3DScale(CATransform3DMakeTranslation(0, 4, 0), 1.05, 1.05, 1)
             } else if doing.contains(.innocent) {
@@ -1471,7 +1536,7 @@ final class NotesCat: NSView {
         let dx = point.x - center.x, dy = point.y - center.y
         let distance = max(hypot(dx, dy), 1)
         let reach = min(1, distance / 120)
-        gaze = CGPoint(x: dx / distance * 2 * reach, y: dy / distance * 1.6 * reach)
+        gaze = CGPoint(x: dx / distance * 2 * reach * facing, y: dy / distance * 1.6 * reach)
         updateGaze(animated: true)
     }
 
@@ -1491,8 +1556,10 @@ final class NotesCat: NSView {
     private func onScreen(eyes: Bool) -> NSPoint? {
         guard let window, let eye = openEyes.first else { return nil }
         let grid = eyes ? eye.position : CatPen.point(41, 40)
-        let inView = CGPoint(x: art.position.x + grid.x * art.affineTransform().a,
-                             y: art.position.y + grid.y * art.affineTransform().d)
+        // Where it is along the header, and which way round, after the red dot.
+        let middle = CatPen.grid.width / 2
+        let x = middle + (grid.x - middle) * facing + (chase?.x ?? 0), y = grid.y + (chase?.height ?? 0)
+        let inView = CGPoint(x: art.position.x + x * art.affineTransform().a, y: art.position.y + y * art.affineTransform().d)
         return window.convertPoint(toScreen: convert(inView, to: nil))
     }
 
@@ -1669,6 +1736,7 @@ final class NotesCat: NSView {
     /// A new note: it hops into a note-shaped box for a moment, pleased. What's
     /// below the rim is inside the box, out of sight, its tail tucked in too.
     private func hopIntoBox() {
+        endChase()
         run("box") { cat in
             cat.doing.insert(.boxed)
             CATransaction.begin()
@@ -1693,24 +1761,46 @@ final class NotesCat: NSView {
             cat.showHappy(for: 1.6)
             cat.pop(.note)
             guard await cat.pause(1.9) else { return }
-            cat.doing.remove(.boxed)
-            cat.updatePose(animated: true, duration: 0.3)
-            cat.moveTail(through: [Self.tailUp], duration: 0.3)
-            cat.setTailProps(up: true)
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(0.25)
-            CATransaction.setDisableActions(Self.reduceMotion)
-            cat.box.opacity = 0
-            cat.box.transform = CATransform3DMakeScale(1, 0.3, 1)
+            await cat.climbOut()
+        }
+    }
+
+    private func climbOut() async {
+        doing.remove(.boxed)
+        updatePose(animated: true, duration: 0.3)
+        moveTail(through: [Self.tailUp], duration: 0.3)
+        setTailProps(up: true)
+        animate(0.25) {
+            box.opacity = 0
+            box.transform = CATransform3DMakeScale(1, 0.3, 1)
             // The cut-off sweeps down past its paws as it climbs out.
-            cat.rim.transform = CATransform3DMakeTranslation(0, -30, 0)
-            cat.boxPaws(hidden: false)
-            CATransaction.commit()
-            guard await cat.pause(0.3) else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            cat.inBox.mask = nil
-            CATransaction.commit()
+            rim.transform = CATransform3DMakeTranslation(0, -30, 0)
+            boxPaws(hidden: false)
+        }
+        guard await pause(0.3) else { return }
+        instantly { inBox.mask = nil }
+    }
+
+    /// Waiting to be adopted: in the box, awake, until `hopOut`.
+    func sitInBox() {
+        doing.insert(.boxed)
+        instantly {
+            box.opacity = 1
+            box.transform = CATransform3DIdentity
+            rim.transform = CATransform3DIdentity
+            inBox.mask = rim
+            tailShapes.forEach { $0.path = Self.tailInBox }
+            boxPaws(hidden: true)
+        }
+        updatePose(animated: false)
+    }
+
+    /// Adopted: out of the box, happy.
+    func hopOut() {
+        run("box") { cat in
+            cat.beHappy(for: 1.8, hearts: 3)
+            cat.hop()
+            await cat.climbOut()
         }
     }
 
@@ -1723,7 +1813,7 @@ final class NotesCat: NSView {
     // MARK: Idle moves: once in a quiet spell
 
     private func idleMove() {
-        guard isRunning, !Self.reduceMotion, doing.isDisjoint(with: .busy) else { return }
+        guard isRunning, !Self.reduceMotion, chase == nil, doing.isDisjoint(with: .busy) else { return }
         // Not the pencil with something beside its paws: it would roll behind it.
         let besidePaws = ground.sublayers?.contains { !$0.isHidden } ?? false
         Bool.random() && !besidePaws ? playWithPencil() : groom()
@@ -1877,6 +1967,170 @@ final class NotesCat: NSView {
         updateLoops()
     }
 
+    // MARK: Stroking
+
+    /// Where the pointer strokes it: its head and back.
+    private static let strokable = CGRect(x: 10, y: 6, width: 102, height: 68)
+
+    /// The pointer moved to `point` on the grid. Run along its back, it leans
+    /// in and purrs.
+    private func pointerMoved(to point: CGPoint) {
+        guard Self.strokable.contains(point), chase == nil, doing.isDisjoint(with: [.boxed, .hunting, .puffed]) else { return endStroke() }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard stroke.moved(x: point.x, y: point.y, at: now) else { return }
+        // In steps, so its head isn't set going again at every move.
+        let toward = (min(1, max(-1, (point.x - 41) / 50)) * 4).rounded() / 4
+        if !doing.contains(.stroked) {
+            stopIdleMove()
+            stopDozing()
+            pending["yawn"]?.cancel()
+            doing.subtract([.yawning, .stretching])
+            doing.insert(.stroked)
+            lean = toward
+            updatePose(animated: true)
+            updateLoops()
+            pop(.purr)
+        } else if toward != lean {
+            lean = toward
+            updatePose(animated: true)
+        }
+        restartDozing()
+        purring.stroke()
+        after(CatStroke.pause, "stroke") { [weak self] in self?.endStroke() }
+    }
+
+    /// The pointer stopped, or left it: content for a moment more.
+    private func endStroke() {
+        stroke.ended()
+        purring.stop()
+        guard doing.contains(.stroked) else { return }
+        pending["stroke"]?.cancel()
+        showHappy(for: 0.9)
+        doing.remove(.stroked)
+        updatePose(animated: true)
+        updateLoops()
+    }
+
+    // MARK: The red dot
+
+    /// 1 facing left, as it lies at home; -1 facing right.
+    private var facing: CGFloat { chase?.facesRight == true ? -1 : 1 }
+
+    /// The red dot is at `point` on screen, and there are `room` points to its
+    /// left to chase it in. With Reduce Motion it only watches.
+    func dotMoved(to point: NSPoint, room: CGFloat) {
+        guard isRunning, !doing.contains(.boxed), let window else { return }
+        if chase == nil {
+            stopIdleMove()
+            wake(yawning: false)
+            endStroke()
+            pending["yawn"]?.cancel()
+            pending["innocent end"]?.cancel()
+            doing.subtract([.yawning, .stretching, .innocent])
+            chase = CatChase(room: room / max(art.affineTransform().a, 0.01))
+            hasLeapt = false
+            chaseChanged(from: .home)
+        }
+        restartDozing()
+        dot = point
+        look(at: point)
+        let spot = gridPoint(convert(window.convertPoint(fromScreen: point), from: nil))
+        let phase = chase?.phase
+        chase?.dot(atX: spot.x, y: CatPen.grid.height - spot.y)
+        if let phase, phase != chase?.phase { chaseChanged(from: phase) }
+        guard !Self.reduceMotion, chaseLink == nil, let screen = window.screen ?? NSScreen.main else { return }
+        let link = screen.displayLink(target: self, selector: #selector(chaseStep(_:)))
+        link.add(to: .main, forMode: .common)
+        chaseLink = link
+        chaseFrame = nil
+    }
+
+    /// Let go: where did it go? Then home.
+    func dotWentOut() {
+        dot = nil
+        guard let phase = chase?.phase else { return }
+        guard !Self.reduceMotion else { return endChase() }
+        chase?.dotWentOut()
+        if phase != chase?.phase { chaseChanged(from: phase) }
+    }
+
+    @objc private func chaseStep(_ link: CADisplayLink) {
+        let seconds = chaseFrame.map { min(max(link.timestamp - $0, 0.001), 0.05) } ?? 1.0 / 60
+        chaseFrame = link.timestamp
+        advanceChase(by: seconds)
+    }
+
+    private func advanceChase(by seconds: Double) {
+        guard isRunning, let before = chase else { return endChase() }
+        chase?.advance(by: seconds)
+        guard let now = chase else { return }
+        instantly { place(now) }
+        if now.phase != before.phase { chaseChanged(from: before.phase) }
+        if let dot, now.x != before.x || now.facesRight != before.facesRight { look(at: dot) }
+    }
+
+    /// Puts it where the chase has it. What's beside its paws stays at home,
+    /// October's pumpkin too, though it's drawn among the cat's own parts.
+    private func place(_ chase: CatChase) {
+        let flip: CGFloat = chase.facesRight ? -1 : 1
+        inBox.transform = CATransform3DScale(CATransform3DMakeTranslation(chase.x, chase.height, 0), flip, 1, 1)
+        // Undone about its own pivot, which is off to one side of the middle the cat turns about.
+        let aside = CatPen.grid.width / 2 - pumpkin.position.x
+        let back = CATransform3DMakeTranslation(aside - flip * (chase.x + aside), -chase.height, 0)
+        pumpkin.transform = CATransform3DScale(back, flip, 1, 1)
+    }
+
+    private func chaseChanged(from before: CatChase.Phase) {
+        guard let phase = chase?.phase else { return }
+        doing.subtract([.hunting, .leaping])
+        switch phase {
+        case .stalking, .crouching:
+            pending["puzzled"]?.cancel()
+            doing.insert(.hunting)
+        case .leaping:
+            hasLeapt = true
+            doing.insert(.leaping)
+        case .landed:
+            doing.insert(.hunting)
+            movePaw(before == .leaping ? .swat : .pat)
+        case .puzzled:
+            pop(.huh)
+            run("puzzled") { cat in
+                for side in [CGFloat(-2), 2] {
+                    cat.gaze = CGPoint(x: side, y: 0)
+                    cat.updateGaze(animated: true)
+                    guard await cat.pause(0.45) else { return }
+                }
+            }
+        case .trotting:
+            gaze = CGPoint(x: -1.4, y: 0)
+        case .home:
+            endChase()
+            if hasLeapt { lookInnocent(for: 1.6) }
+            return
+        }
+        updatePose(animated: true, duration: phase == .leaping ? 0.12 : 0.25)
+        updateLoops()
+    }
+
+    /// Back at home, or put there at once: the panel closed, or a note's box is waiting.
+    private func endChase() {
+        chaseLink?.invalidate()
+        chaseLink = nil
+        dot = nil
+        guard chase != nil else { return }
+        chase = nil
+        pending["puzzled"]?.cancel()
+        instantly {
+            inBox.transform = CATransform3DIdentity
+            pumpkin.transform = CATransform3DIdentity
+        }
+        doing.subtract([.hunting, .leaping])
+        gaze = .zero
+        updatePose(animated: true)
+        updateLoops()
+    }
+
     private func play(_ animations: [CAAnimation], on layer: CALayer, duration: CFTimeInterval, key: String, repeating: Bool = false) {
         guard isRunning, !Self.reduceMotion else { return }
         if repeating, let only = animations.first {
@@ -1909,7 +2163,10 @@ final class NotesCat: NSView {
         swing(tailFront, key: "sway", on: moving && !doing.contains(.asleep), from: 5, to: -6, duration: 1.8)
         swing(head, key: "tilt", on: moving && !doing.contains(.asleep) && Self.isListening, from: 11, to: -7, duration: 1.2)
         // Watching a drag: its back end wiggles, ready to pounce.
-        for part in [body, tail, tailFront] { shuffle(part, on: moving && doing.contains(.hunting)) }
+        // After the red dot, only as it crouches.
+        let wiggles = doing.contains(.hunting) && (chase == nil || chase?.phase == .crouching)
+        for part in [body, tail, tailFront] { shuffle(part, on: moving && wiggles) }
+        shiver(body, on: moving && doing.contains(.stroked))
         if moving && doing.contains(.asleep) {
             if body.animation(forKey: "breathe") == nil {
                 let breath = CABasicAnimation(keyPath: "transform.scale.y")
@@ -1929,6 +2186,7 @@ final class NotesCat: NSView {
         loop("z", on: running && doing.contains(.asleep), every: 1.3...1.3) { [weak self] in self?.pop(.z) }
         loop("note", on: running && Self.isListening && !doing.contains(.asleep), every: 1.6...1.6) { [weak self] in self?.pop(.note) }
         loop("late z", on: running && today.isLateNight && !doing.contains(.asleep), every: 4...8) { [weak self] in self?.pop(.z) }
+        loop("heart", on: running && doing.contains(.stroked), every: 1.1...1.9) { [weak self] in self?.pop(.heart) }
         updateDayLoops(moving: moving)
     }
 
@@ -2017,6 +2275,16 @@ final class NotesCat: NSView {
         layer.add(wiggle, forKey: "wiggle")
     }
 
+    /// Purring, for as long as it's `on`.
+    private func shiver(_ layer: CALayer, on: Bool) {
+        guard on else { return layer.removeAnimation(forKey: "shiver") }
+        guard layer.animation(forKey: "shiver") == nil else { return }
+        let shiver = Self.keyframes("transform.translation.x", [0, 0.6, 0], at: [0, 0.5, 1])
+        shiver.duration = 0.12
+        shiver.repeatCount = .infinity
+        layer.add(shiver, forKey: "shiver")
+    }
+
     private func loop(_ key: String, on: Bool, every seconds: ClosedRange<Double>, _ action: @escaping @MainActor () -> Void) {
         guard on else {
             loops[key]?.cancel()
@@ -2059,7 +2327,7 @@ final class NotesCat: NSView {
     // MARK: Little things that float up
 
     private enum Glyph {
-        case bang, heart, spark, z, note, purr, mrrp
+        case bang, heart, spark, z, note, purr, mrrp, huh
 
         var text: String {
             switch self {
@@ -2070,6 +2338,7 @@ final class NotesCat: NSView {
             case .note: "♪"
             case .purr: "prrr"
             case .mrrp: "mrrp"
+            case .huh: "?"
             }
         }
 
@@ -2078,11 +2347,11 @@ final class NotesCat: NSView {
             case .bang: .controlAccentColor
             case .heart: NSColor(srgbRed: 0.937, green: 0.365, blue: 0.478, alpha: 1)
             case .spark: NSColor(srgbRed: 0.96, green: 0.71, blue: 0, alpha: 1)
-            case .z, .note, .purr, .mrrp: .secondaryLabelColor
+            case .z, .note, .purr, .mrrp, .huh: .secondaryLabelColor
             }
         }
 
-        var size: CGFloat { self == .purr || self == .mrrp ? 10 : self == .bang ? 15 : 12 }
+        var size: CGFloat { self == .purr || self == .mrrp ? 10 : self == .bang || self == .huh ? 15 : 12 }
     }
 
     /// Floats up beside its head and fades; with Reduce Motion it only fades.
@@ -2105,7 +2374,9 @@ final class NotesCat: NSView {
             let size = string.size()
             text.bounds = CGRect(x: 0, y: 0, width: ceil(size.width) + 2, height: ceil(size.height))
             let spot = spots[index % spots.count]
-            text.position = CGPoint(x: spot.x * unit * 76 / 42, y: bounds.height * spot.y)
+            // Beside its head wherever it is, and whichever way it faces.
+            let beside = spot.x * unit * 76 / 42
+            text.position = CGPoint(x: (facing > 0 ? beside : bounds.width - beside) + (chase?.x ?? 0) * unit, y: bounds.height * spot.y)
             text.opacity = 0
             host.addSublayer(text)
 
@@ -2440,8 +2711,14 @@ final class NotesCat: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard isRunning, !doing.contains(.asleep), !doing.contains(.staring) else { return }
-        look(at: NSEvent.mouseLocation)
+        guard isRunning, !doing.contains(.asleep) else { return }
+        // On its way home it looks where it's going.
+        if !doing.contains(.staring), chase == nil { look(at: NSEvent.mouseLocation) }
+        pointerMoved(to: gridPoint(convert(event.locationInWindow, from: nil)))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        endStroke()
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -2473,9 +2750,11 @@ final class NotesCat: NSView {
         }
     }
 
-    override func isAccessibilityElement() -> Bool { true }
+    override func isAccessibilityElement() -> Bool { !isPortrait }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { doing.contains(.asleep) ? "Cat, asleep" : "Cat" }
+    override func accessibilityLabel() -> String? {
+        (name.isEmpty ? "Cat" : "\(name) the cat") + (doing.contains(.asleep) ? ", asleep" : "")
+    }
     override func accessibilityHelp() -> String? { "Pet the cat" }
     override func accessibilityPerformPress() -> Bool {
         pet()

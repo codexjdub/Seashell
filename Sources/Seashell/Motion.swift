@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SeashellCore
 
 /// Helpers for Seashell's small animations: tiles landing and lifting, the
 /// copy ring, pearls, the undo pill. With Reduce Motion on, nothing moves:
@@ -63,9 +64,10 @@ enum Motion {
 
 /// A soft tap under the finger on a Force Touch trackpad, at moments that
 /// settle something: the panel giving in to a pull, a tear-off snapping into
-/// place, a tab springing open, a drop landing. Felt only while a finger is
-/// on the trackpad, and not at all if the trackpad's "Force Click and haptic
-/// feedback" is off; nothing on other mice and trackpads.
+/// place, a tab springing open, a drop landing; and the notes cat's purr. Felt
+/// only while a finger is on the trackpad, and not at all if the trackpad's
+/// "Force Click and haptic feedback" is off; nothing on other mice and
+/// trackpads.
 @MainActor
 enum Haptics {
     enum Tap {
@@ -75,15 +77,59 @@ enum Haptics {
         case linedUp
         /// Something landed on a shelf.
         case landed
+        /// The notes cat, stroked: one of the many taps of its purr.
+        case purred
     }
 
     static func tap(_ tap: Tap) {
         let pattern: NSHapticFeedbackManager.FeedbackPattern = switch tap {
         case .gaveIn: .levelChange
-        case .linedUp: .alignment
+        case .linedUp, .purred: .alignment
         case .landed: .generic
         }
         NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
+    }
+}
+
+/// The notes cat's purr in the trackpad (`CatPurr`), for as long as the finger
+/// keeps moving. On a clock of its own: tapped as each move of the pointer
+/// came in, the rhythm was uneven.
+@MainActor
+final class PurrTaps {
+    private var timer: (any DispatchSourceTimer)?
+    private var began: TimeInterval = 0
+    private var moved: TimeInterval = 0
+
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    /// The finger moved along its back.
+    func stroke() {
+        moved = now
+        guard timer == nil else { return }
+        began = now
+        wait(for: 0)
+    }
+
+    func stop() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    private func wait(for index: Int) {
+        // Strict: macOS may otherwise put a timer off by more than a pair's gap.
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+        timer.schedule(deadline: .now() + max(0, began + CatPurr.tap(index) - now), leeway: .nanoseconds(0))
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.tap(index) }
+        }
+        self.timer = timer
+        timer.resume()
+    }
+
+    private func tap(_ index: Int) {
+        guard now - moved < CatPurr.still else { return stop() }
+        Haptics.tap(.purred)
+        wait(for: index + 1)
     }
 }
 

@@ -120,6 +120,8 @@ final class NotesPanelController: NSViewController {
     private var listWidth: NSLayoutConstraint?
     /// Lying on the header, right of "Notes", if Settings shows it.
     private let cat = NotesCat()
+    /// The header's empty part round the cat, for a red dot to chase.
+    private let redDot = RedDotArea()
     /// In snow season, snow over the header, behind everything else, while
     /// the cat is there: a flurry as the panel opens after an hour closed.
     private let snow = NotesSnow()
@@ -212,7 +214,13 @@ final class NotesPanelController: NSViewController {
             self?.cat.react(.ticked(allDone: allDone, longList: longList))
         }
 
-        for subview in [stars, snow, paper, header, listScroll, divider, editorScroll, placeholder, cat] {
+        redDot.onMove = { [weak self] point in
+            guard let self else { return }
+            self.cat.dotMoved(to: point, room: self.cat.frame.minX - (self.header?.frame.maxX ?? 0) - 8)
+        }
+        redDot.onEnd = { [weak self] in self?.cat.dotWentOut() }
+
+        for subview in [stars, snow, redDot, paper, header, listScroll, divider, editorScroll, placeholder, cat] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(subview)
         }
@@ -270,11 +278,22 @@ final class NotesPanelController: NSViewController {
             starsEnd,
             stars.widthAnchor.constraint(greaterThanOrEqualToConstant: 0),
         ])
+        // All of the header but "Notes" and its button; the cat is in front.
+        NSLayoutConstraint.activate([
+            redDot.topAnchor.constraint(equalTo: root.topAnchor),
+            redDot.bottomAnchor.constraint(equalTo: listScroll.topAnchor),
+            redDot.leadingAnchor.constraint(equalTo: header.trailingAnchor, constant: 4),
+            redDot.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+        ])
         cat.onLookChanged = { [weak self] in self?.updateStars() }
         view = root
         observeChanges { [weak self] in self?.refresh() }
         observeChanges { [weak self] in self?.applyTextSize() }
         observeChanges { [weak self] in self?.updateCat() }
+        observeChanges { [weak self] in
+            self?.cat.coat = AppSettings.shared.catCoat
+            self?.cat.name = AppSettings.shared.catName
+        }
     }
 
     override func viewDidLayout() {
@@ -290,6 +309,7 @@ final class NotesPanelController: NSViewController {
         let hide = !(wanted && fits)
         if cat.isHidden != hide {
             cat.isHidden = hide
+            redDot.isHidden = hide
             if hide { snow.clear() }
             updateStars()
         }
@@ -344,6 +364,7 @@ final class NotesPanelController: NSViewController {
     /// Closing the panel (or quitting) leaves the note: saved, renamed, or trashed if empty.
     func willHide() {
         leaveCurrent()
+        redDot.letGo()
         cat.hidden()
         snow.closed()
         isOpen = false
