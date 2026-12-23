@@ -81,7 +81,7 @@ Seashell never deletes anything permanently: removed items go to the Trash.
 - **Lists.** Return after `- item` or `1. item` starts the next one. Tab and ⇧Tab move list lines in and out.
 - **A note in its own window.** Right-click a note and choose Open in Its Own Window: it floats above other windows, like a sticky note, until you close it. Click its pin to make it an ordinary window: other windows can cover it, and it stays on one desktop instead of showing on all of them. Clicking it, or choosing the note in the panel, brings it back to the front, on the desktop you're on.
 - **More on right-click:** Open With another app, Show in Finder, Copy, Duplicate.
-- **A cat for company.** Turn on "Show a cat by your notes" in Settings and a grey cat lies on the Notes header. Its eyes follow your pointer and your typing. It hops into a little box when you make a note, pats a ticked to-do (and purrs when they're all done), sits up proud when you pin a note, swats one you move to the Trash and listens while Seashell reads aloud. On the shelves, it nods at what you drop in, waves at what you drag out, watches a file you drag over the panel and pounces as it passes, and puffs up when a big batch arrives. Click it to pet it, and keep petting for some kneading. Left alone, it grooms or plays with a pencil, then rests its chin on its paws and dozes off with its tail tucked round, waking with a yawn and a stretch. It wears a Santa hat in December and keeps a pumpkin in October. With Reduce Motion on it keeps its faces but stays still.
+- **A cat for company.** Turn on "Show a cat by your notes" in Settings ▸ Notes, pick its coat (gray tabby, ginger, calico, tuxedo, black or white) and give it a name, and it lies on the Notes header. Its eyes follow your pointer and your typing. It hops into a little box when you make a note, pats a ticked to-do (and purrs when they're all done), sits up proud when you pin a note, swats one you move to the Trash and listens while Seashell reads aloud. On the shelves, it nods at what you drop in, waves at what you drag out, watches a file you drag over the panel and pounces as it passes, and puffs up when a big batch arrives. Click it to pet it, and keep petting for some kneading. Run the pointer along its back and it purrs in your trackpad (with "Force Click and haptic feedback" on in System Settings ▸ Trackpad). Press and hold on the empty space to its left for a red dot to chase. Left alone, it grooms or plays with a pencil, then rests its chin on its paws and dozes off with its tail tucked round, waking with a yawn and a stretch. It wears a Santa hat in December and keeps a pumpkin in October. With Reduce Motion on it keeps its faces but stays still.
 
 ## Where your things live
 
@@ -100,7 +100,7 @@ To keep them somewhere else, such as another disk or a folder that another servi
 
 ## Settings
 
-Open Settings from the menu bar icon, with ⌘, in the panel, or by clicking the Seashell icon on the panel's edge.
+Open Settings from the menu bar icon, with ⌘, in the panel, or by clicking the Seashell icon on the panel's edge. It has four pages: General, Opening, Shelves and Notes.
 
 - Theme: System, Light or Dark
 - Text size, also ⌘+ / ⌘− / ⌘0 in the panel
@@ -113,7 +113,7 @@ Open Settings from the menu bar icon, with ⌘, in the panel, or by clicking the
 - Pull down at the top edge to open the panel
 - Keyboard shortcut
 - New note shortcut
-- Show a cat by your notes (off unless you turn it on)
+- Show a cat by your notes (off unless you turn it on), and its coat and name
 - Play sounds
 
 The menu bar icon's menu also lists your shelves, with how many items each holds, and how many notes you have. Choosing a shelf, or All Notes, opens the panel there, and Show in Finder opens Seashell's folder. Tips… shows the welcome tips again. About Seashell shows the version and has a Check for Updates… button, which asks GitHub for the newest release and offers its download page if it's newer.
